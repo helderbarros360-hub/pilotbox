@@ -43,14 +43,19 @@ function createBox() {
     if (isMain && code !== -3) box.loadFile(path.join(__dirname, "offline.html"))
   })
   // links para fora da box abrem no browser normal
+  // páginas de fora abrem DENTRO da box (por cima do menu), nunca no browser do PC
+  const inside = (url) => {
+    if (/^https?:/i.test(url)) openApp(url, "cloud")
+    else shell.openExternal(url)
+  }
   box.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(BOX_ORIGIN)) shell.openExternal(url)
+    if (!url.startsWith(BOX_ORIGIN)) inside(url)
     return { action: "deny" }
   })
   box.webContents.on("will-navigate", (e, url) => {
     if (!url.startsWith(BOX_ORIGIN) && !url.startsWith("file:")) {
       e.preventDefault()
-      shell.openExternal(url)
+      inside(url)
     }
   })
   box.webContents.on("before-input-event", (e, input) => {
@@ -162,7 +167,10 @@ ipcMain.on("pb:pad", (e, action) => {
   appWin.webContents.sendInputEvent({ type: "keyUp", keyCode })
 })
 
-ipcMain.handle("pb:open-app", (_e, url, kind) => openApp(url, kind))
+// (não devolve nada: a página da app não pode ser enviada para a box)
+ipcMain.handle("pb:open-app", (_e, url, kind) => {
+  openApp(url, kind)
+})
 ipcMain.handle("pb:bluetooth", async () => {
   if (process.platform === "win32") return shell.openExternal("ms-settings:bluetooth")
   if (process.platform === "darwin") return shell.openExternal("x-apple.systempreferences:com.apple.BluetoothSettings")

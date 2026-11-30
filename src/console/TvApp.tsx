@@ -1599,7 +1599,8 @@ export default function TvApp() {
       return [
         { kind: "store" },
         ...items.filter((x) => !x.media).map((item) => ({ kind: "item" as const, item })),
-        ...pcRef.current.map((game) => ({ kind: "pc" as const, game })),
+        // jogos do PC (sem repetir os que já estão no início, como o Fortnite: esse tem a versão do PC nas opções)
+        ...pcRef.current.filter((g) => !items.some((it) => (PC_MATCH[it.id]?.test(g.title) ?? false) || it.title.toLowerCase() === g.title.toLowerCase())).map((game) => ({ kind: "pc" as const, game })),
         { kind: "library" },
       ]
     return [...items.filter((x) => x.media).map((item) => ({ kind: "item" as const, item })), { kind: "apps" }]
