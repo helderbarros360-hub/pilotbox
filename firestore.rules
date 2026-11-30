@@ -50,7 +50,7 @@ service cloud.firestore {
           && (
             // eu, na minha lista: peço, ou aceito um pedido que me fizeram
             (owns(acc) && (request.resource.data.s == 'out'
-              || (request.resource.data.s == 'ok' && exists(friendDoc(other, acc)) && get(friendDoc(other, acc)).data.s in ['out', 'ok']))))
+              || (request.resource.data.s == 'ok' && exists(friendDoc(other, acc)) && get(friendDoc(other, acc)).data.s in ['out', 'ok'])))
             // o outro, na minha lista: deixa o pedido, ou confirma que aceitou o meu
             || (owns(other) && (request.resource.data.s == 'in'
               || (request.resource.data.s == 'ok' && exists(friendDoc(acc, other)) && get(friendDoc(acc, other)).data.s == 'out')))
