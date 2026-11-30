@@ -1,8 +1,8 @@
 // Pilotbox para computador (Windows, Mac, Linux).
 // A janela principal mostra a box (o site, por isso atualiza-se sozinha).
-// O YouTube, o Spotify e a Twitch abrem completos numa janela própria, por cima da box,
-// e fecham-se com o botão do meio do comando (ou SELECT + START, ou a tecla Esc/Home).
-const { app, BrowserWindow, ipcMain, shell, session } = require("electron")
+// O YouTube, o Spotify, a Twitch e os jogos na nuvem abrem DENTRO da janela da box (por cima do menu)
+// e fecham-se com o botão do meio do comando (ou SELECT + START, ou a tecla Home).
+const { app, BrowserWindow, WebContentsView, ipcMain, net, shell, session } = require("electron")
 const path = require("node:path")
 const { spawn } = require("node:child_process")
 const fs = require("node:fs")
@@ -58,17 +58,37 @@ function createBox() {
       e.preventDefault()
     }
   })
+  box.on("resize", fitApp)
+  box.on("enter-full-screen", fitApp)
+  box.on("leave-full-screen", fitApp)
   box.on("closed", () => (box = null))
 }
 
+// As apps (YouTube, Spotify, Twitch) e os jogos na nuvem abrem DENTRO da janela da Pilotbox,
+// por cima do menu — não é outra janela nem outro separador. Fecham com o botão do meio / Home.
+function closeApp() {
+  if (!appWin) return
+  const v = appWin
+  appWin = null
+  try {
+    box?.contentView.removeChildView(v)
+  } catch {}
+  try {
+    v.webContents.close()
+  } catch {}
+  if (box) {
+    box.webContents.send("pb:app-closed")
+    box.webContents.focus()
+  }
+}
+function fitApp() {
+  if (!appWin || !box) return
+  const [w, h] = box.getContentSize()
+  appWin.setBounds({ x: 0, y: 0, width: w, height: h })
+}
 function openApp(url, kind) {
-  if (appWin) appWin.close()
-  appWin = new BrowserWindow({
-    parent: box,
-    fullscreen: true,
-    backgroundColor: "#000000",
-    autoHideMenuBar: true,
-    show: false,
+  closeApp()
+  const v = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, "app-preload.cjs"),
       contextIsolation: true,
@@ -76,30 +96,31 @@ function openApp(url, kind) {
       partition: "persist:apps", // as contas (YouTube, Spotify, Twitch) ficam guardadas
     },
   })
-  appWin.removeMenu()
-  if (UA[kind]) appWin.webContents.setUserAgent(UA[kind])
-  else appWin.webContents.setUserAgent(chromeUA())
-  appWin.webContents.setWindowOpenHandler(({ url: u }) => {
-    appWin.loadURL(u)
+  v.setBackgroundColor("#000000")
+  appWin = v
+  v.__kind = kind
+  box.contentView.addChildView(v)
+  fitApp()
+  const wc = v.webContents
+  wc.setUserAgent(UA[kind] || chromeUA())
+  wc.setWindowOpenHandler(({ url: u }) => {
+    wc.loadURL(u)
     return { action: "deny" }
   })
-  appWin.webContents.on("before-input-event", (e, input) => {
+  wc.on("before-input-event", (e, input) => {
     if (input.type !== "keyDown") return
-    if (input.key === "Home" || (input.key === "Escape" && kind !== "youtube") || (input.control && input.key.toLowerCase() === "w")) {
+    if (input.key === "Home" || (input.key === "Escape" && kind !== "youtube" && kind !== "cloud") || (input.control && input.key.toLowerCase() === "w")) {
       e.preventDefault()
-      appWin.close()
+      closeApp()
+    }
+    if (input.key === "F11") {
+      box.setFullScreen(!box.isFullScreen())
+      e.preventDefault()
     }
   })
-  appWin.once("ready-to-show", () => appWin.show())
-  appWin.on("closed", () => {
-    appWin = null
-    if (box) {
-      box.webContents.send("pb:app-closed")
-      box.focus()
-    }
-  })
-  appWin.__kind = kind
-  appWin.loadURL(url)
+  wc.on("render-process-gone", () => closeApp())
+  wc.loadURL(url)
+  wc.focus()
 }
 
 // o comando dentro das apps completas: setas, Enter, voltar, fechar
@@ -107,11 +128,11 @@ const KEYMAP = { up: "Up", down: "Down", left: "Left", right: "Right", a: "Retur
 ipcMain.handle("pb:kind", (e) => (appWin && e.sender === appWin.webContents ? appWin.__kind : ""))
 ipcMain.on("pb:pad", (e, action) => {
   if (!appWin || e.sender !== appWin.webContents) return
-  if (action === "close") return appWin.close()
+  if (action === "close") return closeApp()
   if (appWin.__kind === "cloud") return
   if (action === "b" && appWin.__kind !== "youtube") {
     if (appWin.webContents.navigationHistory.canGoBack()) appWin.webContents.navigationHistory.goBack()
-    else appWin.close()
+    else closeApp()
     return
   }
   const keyCode = KEYMAP[action]
@@ -226,6 +247,8 @@ ipcMain.handle("pb:launch", (_e, url) => {
     /^steam:\/\/(rungameid|install|uninstall)\/\d+$/,
     /^com\.epicgames\.launcher:\/\/apps\/[\w%.-]+\?action=launch&silent=true$/,
     /^com\.epicgames\.launcher:\/\/store\/product\/[\w-]+$/,
+    /^com\.epicgames\.launcher:\/\/(store|library)$/,
+    /^steam:\/\/open\/(bigpicture|main)$/,
   ]
   if (typeof url === "string" && ok.some((r) => r.test(url))) {
     shell.openExternal(url)
@@ -233,6 +256,73 @@ ipcMain.handle("pb:launch", (_e, url) => {
   }
   return false
 })
+// ---------------------------------------------------------------- lojas de PC (Steam e Epic Games) a partir da box
+const PF86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)"
+const PF = process.env.ProgramFiles || "C:\\Program Files"
+const LAUNCHERS = {
+  steam: {
+    exe: [path.join(PF86, "Steam", "steam.exe"), path.join(PF, "Steam", "steam.exe"), "/Applications/Steam.app", path.join(os.homedir(), ".steam", "steam")],
+    win: "https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe",
+    page: "https://store.steampowered.com/about/",
+  },
+  epic: {
+    exe: [
+      path.join(PF86, "Epic Games", "Launcher", "Portal", "Binaries", "Win64", "EpicGamesLauncher.exe"),
+      path.join(PF86, "Epic Games", "Launcher", "Portal", "Binaries", "Win32", "EpicGamesLauncher.exe"),
+      path.join(PF, "Epic Games", "Launcher", "Portal", "Binaries", "Win64", "EpicGamesLauncher.exe"),
+      "/Applications/Epic Games Launcher.app",
+    ],
+    win: "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncherInstaller.msi",
+    page: "https://store.epicgames.com/download",
+  },
+}
+ipcMain.handle("pb:launchers", () => {
+  const out = {}
+  for (const [k, l] of Object.entries(LAUNCHERS)) out[k] = l.exe.some((f) => fs.existsSync(f))
+  return out
+})
+let installing = ""
+ipcMain.handle("pb:install-launcher", async (_e, name) => {
+  const l = LAUNCHERS[name]
+  if (!l || installing) return "busy"
+  if (process.platform !== "win32") {
+    shell.openExternal(l.page)
+    return "page"
+  }
+  installing = name
+  const send = (p) => box?.webContents.send("pb:dl", { name, p })
+  try {
+    const res = await net.fetch(l.win)
+    if (!res.ok || !res.body) throw new Error(String(res.status))
+    const total = Number(res.headers.get("content-length")) || 0
+    const file = path.join(app.getPath("temp"), path.basename(new URL(l.win).pathname))
+    const out = fs.createWriteStream(file)
+    const reader = res.body.getReader()
+    let got = 0
+    let last = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      out.write(Buffer.from(value))
+      got += value.length
+      if (total && Date.now() - last > 300) {
+        last = Date.now()
+        send(got / total)
+      }
+    }
+    await new Promise((r) => out.end(r))
+    send(1)
+    // abre o instalador oficial: a pessoa segue os passos dele (e aceita os termos) no ecrã
+    const err = await shell.openPath(file)
+    return err ? "error" : "ok"
+  } catch {
+    shell.openExternal(l.page)
+    return "page"
+  } finally {
+    installing = ""
+  }
+})
+
 // espaço livre no disco onde a Pilotbox está instalada
 ipcMain.handle("pb:disk", async () => {
   const st = await require("node:fs").promises.statfs(app.getPath("userData"))

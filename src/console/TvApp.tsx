@@ -14,7 +14,7 @@ import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, getPcGames, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, fullAppOpen, getLaunchers, getPcGames, installLauncher, onLauncherDownload, openLauncher, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -998,6 +998,8 @@ export default function TvApp() {
       }
       const u = ui.current
       const presses = edges(now)
+      // uma app ou jogo na nuvem está aberto por cima da box: o comando é só dele
+      if (fullAppOpen()) presses.length = 0
       const any = presses.some((p) => p.left || p.right || p.up || p.down || BUTTONS.some((k) => p[k]))
       if (any) u.lastInput = Date.now()
 
@@ -1374,9 +1376,48 @@ export default function TvApp() {
     go("users")
   }
 
+  // ---- Steam e Epic Games: instalar e abrir a partir da box
+  const launchDl = useRef<Record<string, number>>({})
+  useEffect(() => {
+    onLauncherDownload(({ name, p }) => {
+      launchDl.current[name] = p
+      if (p >= 1) {
+        delete launchDl.current[name]
+        toast(`Instalador ${name === "steam" ? "do Steam" : "da Epic Games"} aberto · segue os passos no ecrã`, "#19e3b1", <Check className="size-[2.2vh]" />)
+      }
+      bump()
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  async function activateLauncher(it: Item) {
+    if (nativePlatform() !== "desktop") {
+      sfx.no()
+      return toast(`${it.title} só funciona na Pilotbox para computador (Windows)`, "#ffb84d")
+    }
+    if (!library.get().includes(it.id)) addToLibrary(it.id)
+    touch(it.id)
+    const has = (await getLaunchers())[it.id]
+    if (has) {
+      sfx.select()
+      toast(`A abrir ${it.title}… os jogos que instalares aparecem no início da box`, "#19e3b1")
+      openLauncher(it.id)
+      return
+    }
+    if (launchDl.current[it.id] !== undefined) return toast(`${it.title} já está a descarregar…`)
+    launchDl.current[it.id] = 0
+    sfx.select()
+    toast(`A descarregar ${it.title}…`, "#4dabff", <Download className="size-[2.2vh]" />)
+    bump()
+    const r = await installLauncher(it.id)
+    if (r !== "ok") delete launchDl.current[it.id]
+    if (r === "page") toast(`Abri a página oficial de ${it.title} para descarregares`, "#ffb84d")
+    if (r === "error") toast(`Não consegui abrir o instalador de ${it.title}`, "#ff5d5d")
+    bump()
+  }
+
   function activate(it: Item) {
     const have = library.get().includes(it.id)
     if (!it.ready) return sfx.no()
+    if (it.id === "steam" || it.id === "epic") return void activateLauncher(it)
     if (it.kind === "game") {
       if (have) {
         touch(it.id)

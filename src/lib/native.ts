@@ -10,6 +10,9 @@ type DesktopBridge = {
   disk?: () => Promise<{ total: number; free: number }>
   localGames?: () => Promise<PcGame[]>
   launch?: (url: string) => Promise<boolean>
+  launchers?: () => Promise<Record<string, boolean>>
+  installLauncher?: (name: string) => Promise<"ok" | "page" | "busy" | "error">
+  onDownload?: (cb: (d: { name: string; p: number }) => void) => void
   quit(): void
   onAppClosed(cb: () => void): void
 }
@@ -38,12 +41,27 @@ export async function openCloudGame(url: string): Promise<boolean> {
   try {
     if (p === "desktop") {
       wire()
+      appOpen = true
       await window.pilotboxNative!.openApp(url, "cloud")
       return true
     }
     if (p === "android" || p === "ios") {
-      const { InAppBrowser } = await import("@capacitor/inappbrowser")
-      await InAppBrowser.openInExternalBrowser({ url })
+      // dentro da box (ecrã inteiro), não no browser do telemóvel
+      const { InAppBrowser, DefaultWebViewOptions } = await import("@capacitor/inappbrowser")
+      const sub = await InAppBrowser.addListener("browserClosed", () => {
+        closedListeners.forEach((f) => f())
+        sub.remove()
+      })
+      await InAppBrowser.openInWebView({
+        url,
+        options: {
+          ...DefaultWebViewOptions,
+          showURL: false,
+          showToolbar: false,
+          customWebViewUserAgent: "Mozilla/5.0 (Linux; Android 14; Pilotbox) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          android: { ...DefaultWebViewOptions.android, hardwareBack: true, pauseMedia: true },
+        },
+      })
       return true
     }
   } catch {}
@@ -67,6 +85,9 @@ export const FULL_APPS: Record<string, { url: string; ua?: string }> = {
   twitch: { url: "https://www.twitch.tv" },
 }
 
+let appOpen = false
+/** há uma app ou jogo na nuvem aberto por cima da box (na app de PC) */
+export const fullAppOpen = () => appOpen
 const closedListeners = new Set<() => void>()
 export function onFullAppClosed(cb: () => void) {
   closedListeners.add(cb)
@@ -78,7 +99,10 @@ let wired = false
 function wire() {
   if (wired) return
   wired = true
-  window.pilotboxNative?.onAppClosed(() => closedListeners.forEach((f) => f()))
+  window.pilotboxNative?.onAppClosed(() => {
+    appOpen = false
+    closedListeners.forEach((f) => f())
+  })
 }
 
 /** abre a app completa; devolve false se não for possível (então usa-se a versão do site) */
@@ -89,6 +113,7 @@ export async function openFullApp(id: string): Promise<boolean> {
   try {
     if (p === "desktop") {
       wire()
+      appOpen = true
       await window.pilotboxNative!.openApp(app.url, id)
       return true
     }
@@ -133,4 +158,23 @@ export async function openBluetoothSettings(): Promise<boolean> {
 export function quitApp() {
   if (window.pilotboxNative) window.pilotboxNative.quit()
   else if (Capacitor.isNativePlatform()) import("@capacitor/app").then(({ App }) => App.exitApp().catch(() => {}))
+}
+
+/** Steam / Epic Games instalados neste PC? (só na app de computador) */
+export async function getLaunchers(): Promise<Record<string, boolean>> {
+  try {
+    return (await window.pilotboxNative?.launchers?.()) ?? {}
+  } catch {
+    return {}
+  }
+}
+export const LAUNCHER_OPEN: Record<string, string> = { steam: "steam://open/bigpicture", epic: "com.epicgames.launcher://store" }
+export async function openLauncher(name: string) {
+  return (await window.pilotboxNative?.launch?.(LAUNCHER_OPEN[name]).catch(() => false)) ?? false
+}
+export async function installLauncher(name: string) {
+  return (await window.pilotboxNative?.installLauncher?.(name).catch(() => "error" as const)) ?? "error"
+}
+export function onLauncherDownload(cb: (d: { name: string; p: number }) => void) {
+  window.pilotboxNative?.onDownload?.(cb)
 }
