@@ -449,6 +449,7 @@ export default function TvApp() {
   const go = (s: Screen) => {
     const u = ui.current
     if (u.screen === "guest" && s !== "guest") leaveOnline()
+    if (u.screen === "lobby" && s !== "lobby" && s !== "game" && mm.current.state !== "idle") stopMatchmaking()
     u.screen = s
     ;(window as unknown as { __pbScreen?: string }).__pbScreen = s
     u.overlay = null
@@ -488,6 +489,12 @@ export default function TvApp() {
         boxes.current.set(r.id, nm)
         sfx.join()
         toast(`A box de ${nm} juntou-se online`, "#4dabff", <Globe className="size-[2.2vh]" />)
+        // partida rápida: quando o adversário chega, o jogo começa sozinho
+        if (mm.current.state === "waiting") {
+          stopMatchmaking()
+          toast("Adversário encontrado! O jogo começa já…", "#19e3b1")
+          setTimeout(() => ui.current.screen === "lobby" && startGame(), 2500)
+        }
         bump()
         return
       }
@@ -3480,14 +3487,85 @@ export default function TvApp() {
         open("online")
       }
       if (p.b) {
+        if (mm.current.state !== "idle") {
+          stopMatchmaking()
+          toast("Procura cancelada")
+          continue
+        }
         sfx.back()
         go("home")
       }
       if (p.a || p.start) startGame()
     }
   }
+  // ---- partida rápida online: encontra um adversário sozinho (como no GOALS)
+  const mm = useRef<{ state: "idle" | "searching" | "waiting"; unsub?: () => void; timer?: ReturnType<typeof setTimeout> }>({ state: "idle" })
+  async function quickMatch() {
+    if (mm.current.state !== "idle") return
+    const { fbReady } = await import("@/lib/fb")
+    const fbx = await fbReady()
+    if (!fbx) return toast("Sem ligação ao servidor", "#ff5d5d")
+    const { db, f } = fbx
+    const gid = ui.current.gameId
+    mm.current.state = "searching"
+    ui.current.overlay = null
+    toast("À procura de um adversário…", "#4dabff", <Globe className="size-[2.2vh]" />)
+    bump()
+    try {
+      const qs = await f.getDocs(f.query(f.collection(db, "queue"), f.where("game", "==", gid), f.limit(15)))
+      const now = Date.now()
+      const open = qs.docs.filter((d) => !d.data().taken && now - (d.data().at ?? 0) < 60_000 && d.id !== host.code)
+      for (const d of open) {
+        const got = await f
+          .runTransaction(db, async (t) => {
+            const fresh = await t.get(d.ref)
+            if (!fresh.exists() || fresh.data().taken) return false
+            t.update(d.ref, { taken: true, by: host.code })
+            return true
+          })
+          .catch(() => false)
+        if (got) {
+          mm.current.state = "idle"
+          toast(`Adversário encontrado: ${d.data().name}!`, "#19e3b1")
+          return joinOnline(d.id)
+        }
+      }
+      // ninguém à espera: fico eu na fila e espero que alguém entre na minha box
+      const ref = f.doc(db, "queue", host.code)
+      await f.setDoc(ref, { game: gid, name: me()?.name ?? "Jogador", at: Date.now(), taken: false })
+      mm.current.state = "waiting"
+      mm.current.unsub = f.onSnapshot(ref, (snap) => {
+        if (snap.data()?.taken) toast("Adversário a entrar na tua box…", "#4dabff")
+      })
+      mm.current.timer = setTimeout(() => {
+        if (mm.current.state === "waiting") {
+          stopMatchmaking()
+          toast("Ninguém apareceu desta vez · tenta outra vez daqui a pouco", "#ffb84d")
+        }
+      }, 60_000)
+      bump()
+    } catch {
+      mm.current.state = "idle"
+      toast("Não consegui procurar adversário", "#ff5d5d")
+      report("matchmaking", "falhou")
+    }
+  }
+  async function stopMatchmaking() {
+    const m = mm.current
+    m.unsub?.()
+    if (m.timer) clearTimeout(m.timer)
+    const was = m.state
+    mm.current = { state: "idle" }
+    if (was === "waiting") {
+      const { fbReady } = await import("@/lib/fb")
+      const fbx = await fbReady()
+      fbx?.f.deleteDoc(fbx.f.doc(fbx.db, "queue", host.code)).catch(() => {})
+    }
+    bump()
+  }
   function navOnlineMenu(ps: Press[]) {
     for (const p of ps) {
+      if (p.c) quickMatch()
       if (p.a) openKeyboard("join")
       if (p.b || p.d) {
         ui.current.overlay = null
@@ -3555,7 +3633,11 @@ export default function TvApp() {
     if (!g) return
     const framePads = new Map<string, Pad>()
     for (const [id, p] of pads.current) framePads.set(id, dz(p))
-    for (const [id, l] of latch.current) if (l.has("a") || l.has("c")) framePads.set(id, { ...(framePads.get(id) ?? EMPTY_PAD), a: true })
+    // toques rápidos não se perdem entre frames (cada botão por si: ✕ remate, □ passe, △ carrinho)
+    for (const [id, l] of latch.current) {
+      const cur = framePads.get(id) ?? EMPTY_PAD
+      framePads.set(id, { ...cur, a: cur.a || l.has("a"), c: cur.c || l.has("c"), d: cur.d || l.has("d") })
+    }
     latch.current.clear()
     const ev = g.update(dt, framePads)
     if (ev.sound) playSound(ev.sound)
@@ -3941,8 +4023,17 @@ export default function TvApp() {
                 <G k="a" /> Escrever código
               </p>
             </button>
+            <button onClick={() => quickMatch()} className="col-span-2 flex items-center justify-between rounded-[2vh] bg-mint p-[2.6vh] text-left text-black">
+              <span>
+                <span className="block text-[2.4vh] font-extrabold">Partida rápida online</span>
+                <span className="block text-[1.8vh] text-black/60">A Pilotbox encontra um adversário de qualquer lado e o jogo começa sozinho.</span>
+              </span>
+              <span className="inline-flex items-center gap-[1vh] rounded-full bg-black px-[2.4vh] py-[1.2vh] text-[2vh] font-bold text-white">
+                <G k="c" /> Procurar
+              </span>
+            </button>
             <div className="col-span-2">
-              <Hints items={[["a", "Entrar na box de um amigo"], ["b", "Fechar"]]} />
+              <Hints items={[["c", "Partida rápida"], ["a", "Entrar na box de um amigo"], ["b", "Fechar"]]} />
             </div>
           </div>
         </div>
@@ -5145,7 +5236,13 @@ export default function TvApp() {
             </span>
           ) : (
             <span>
-              Jogar com um amigo noutra casa: ele carrega em <b>△ Jogar online</b> e escreve o código <b className="font-logo tracking-[.12em] text-mint">{host.code}</b>
+              {mm.current.state !== "idle" ? (
+                <b className="animate-pulse text-mint">🌍 À procura de um adversário online… (○ para cancelar)</b>
+              ) : (
+                <>
+                  Jogar online: carrega em <b>△</b> para uma partida rápida, ou dá ao teu amigo o código <b className="font-logo tracking-[.12em] text-mint">{host.code}</b>
+                </>
+              )}
             </span>
           )}
         </div>

@@ -32,7 +32,7 @@ export type GameInfo = {
 }
 
 export const GAMES: Record<string, GameInfo> = {
-  futebol: { id: "futebol", title: "Futebol", icon: "⚽", teams: true, help: "Analógico mexe · ✕ chuta · ○/R2 corre", load: () => import("../football") },
+  futebol: { id: "futebol", title: "Futebol", icon: "⚽", teams: true, help: "Analógico mexe · ✕ remata (segura para mais força) · □ passa · △ carrinho · ○/R2 corre · sozinho joga contra o computador", load: () => import("../football") },
   tanques: { id: "tanques", title: "Tanques", icon: "💥", teams: true, help: "Analógico esquerdo mexe · analógico direito aponta · ✕/R2 dispara", load: () => import("./tanks") },
   corrida: { id: "corrida", title: "Corrida", icon: "🏎️", teams: false, help: "Analógico vira · ✕/R2 acelera · ○/L2 trava", load: () => import("./racing") },
 }

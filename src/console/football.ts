@@ -4,7 +4,7 @@ import type { BoxGame, GameEvents, GamePlayer } from "./games/types"
 
 export type FPlayer = { id: string; name: string; team: 0 | 1; color: string }
 type Body = { x: number; y: number; vx: number; vy: number; r: number }
-type PState = Body & { id: string; name: string; team: 0 | 1; color: string; stamina: number; kickCd: number; prevA: boolean }
+type PState = Body & { id: string; name: string; team: 0 | 1; color: string; stamina: number; kickCd: number; prevA: boolean; prevC: boolean; prevD: boolean; bot?: "gk" | "ai"; face: number; charge: number; tackle: number; step: number }
 
 export const W = 1100
 export const H = 640
@@ -39,7 +39,14 @@ export class Football {
 
   constructor(list: FPlayer[], minutes = 3) {
     this.time = minutes * 60
-    for (const p of list) this.players.push({ ...p, color: p.color || TEAM_COLORS[p.team], x: 0, y: 0, vx: 0, vy: 0, r: 20, stamina: 1, kickCd: 0, prevA: false })
+    const mk = (p: FPlayer, bot?: "gk" | "ai"): PState => ({ ...p, color: p.color || TEAM_COLORS[p.team], x: 0, y: 0, vx: 0, vy: 0, r: 20, stamina: 1, kickCd: 0, prevA: false, prevC: false, prevD: false, bot, face: p.team === 0 ? 0 : Math.PI, charge: 0, tackle: 0, step: 0 })
+    for (const p of list) this.players.push(mk(p))
+    // como no GOALS: cada equipa tem guarda-redes; se uma equipa não tiver ninguém, joga o computador
+    for (const t of [0, 1] as const) {
+      const humans = list.filter((p) => p.team === t).length
+      if (!humans) for (let i = 0; i < Math.max(1, list.filter((p) => p.team !== t).length); i++) this.players.push(mk({ id: `ai${t}${i}`, name: `CPU ${i + 1}`, team: t, color: TEAM_COLORS[t] }, "ai"))
+      this.players.push(mk({ id: `gk${t}`, name: "GR", team: t, color: "#ffd23f" }, "gk"))
+    }
     this.reset()
   }
 
@@ -81,8 +88,13 @@ export class Football {
 
   reset() {
     this.ball = { x: W / 2, y: H / 2, vx: 0, vy: 0, r: 11 }
+    for (const g of this.players.filter((p) => p.bot === "gk")) {
+      g.x = g.team === 0 ? 36 : W - 36
+      g.y = H / 2
+      g.vx = g.vy = 0
+    }
     for (const t of [0, 1] as const) {
-      const team = this.players.filter((p) => p.team === t)
+      const team = this.players.filter((p) => p.team === t && p.bot !== "gk")
       team.forEach((p, i) => {
         const n = team.length
         const side = t === 0 ? -1 : 1
@@ -123,7 +135,7 @@ export class Football {
 
     // jogadores
     for (const p of this.players) {
-      const pad = pads.get(p.id)
+      const pad = p.bot ? this.botPad(p) : pads.get(p.id)
       let ix = pad?.x ?? 0
       let iy = pad?.y ?? 0
       const len = Math.hypot(ix, iy)
@@ -134,7 +146,9 @@ export class Football {
       const sprint = !!(pad?.b || pad?.r2 || pad?.r1) && p.stamina > 0.05 && len > 0.1
       p.stamina = Math.max(0, Math.min(1, p.stamina + (sprint ? -0.55 : 0.28) * dt))
       const acc = sprint ? 2300 : 1700
-      const max = sprint ? 330 : 240
+      const max = (sprint ? 330 : 240) * (p.bot === "gk" ? 0.85 : p.bot === "ai" ? 0.86 : 1)
+      if (len > 0.15) p.face = Math.atan2(iy, ix)
+      p.step += Math.hypot(p.vx, p.vy) * dt * 0.05
       p.vx += ix * acc * dt
       p.vy += iy * acc * dt
       const sp = Math.hypot(p.vx, p.vy)
@@ -149,24 +163,72 @@ export class Football {
       p.y += p.vy * dt
       p.x = Math.max(p.r, Math.min(W - p.r, p.x))
       p.y = Math.max(p.r, Math.min(H - p.r, p.y))
+      if (p.bot === "gk") {
+        // o guarda-redes não sai da grande área
+        p.x = p.team === 0 ? Math.min(p.x, 140) : Math.max(p.x, W - 140)
+        p.y = Math.max(H / 2 - 150, Math.min(H / 2 + 150, p.y))
+      }
 
-      // chutar (no momento em que carrega no A)
       p.kickCd = Math.max(0, p.kickCd - dt)
-      const a = !!(pad?.a || pad?.c)
-      if (a && !p.prevA && p.kickCd === 0) {
-        const dx = this.ball.x - p.x
-        const dy = this.ball.y - p.y
-        const d = Math.hypot(dx, dy)
-        if (d < p.r + this.ball.r + 14) {
-          const power = 620 + Math.hypot(p.vx, p.vy) * 0.6
-          this.ball.vx = (dx / d) * power
-          this.ball.vy = (dy / d) * power
+      p.tackle = Math.max(0, p.tackle - dt)
+      const dxB = this.ball.x - p.x
+      const dyB = this.ball.y - p.y
+      const dB = Math.hypot(dxB, dyB) || 1
+      const near = dB < p.r + this.ball.r + 16
+      // ✕ remate: carrega para ganhar força, larga para rematar (um toque = remate normal)
+      const a = !!pad?.a
+      if (a) p.charge = Math.min(1, p.charge + dt * 1.6)
+      if (!a && p.prevA && p.kickCd === 0) {
+        if (near) {
+          const power = 560 + p.charge * 520 + Math.hypot(p.vx, p.vy) * 0.4
+          const dir = Math.atan2(dyB, dxB) * 0.35 + p.face * 0.65
+          this.ball.vx = Math.cos(dir) * power
+          this.ball.vy = Math.sin(dir) * power
           p.kickCd = 0.25
           this.lastScorer = p.name
           ev.kick = p.id
         }
+        p.charge = 0
       }
+      if (!a) p.charge = 0
       p.prevA = a
+      // □ passe: para o colega mais bem colocado na direção para onde estás virado
+      const c = !!pad?.c
+      if (c && !p.prevC && p.kickCd === 0 && near) {
+        const mates = this.players.filter((q) => q !== p && q.team === p.team)
+        let best: PState | null = null
+        let bestScore = -1
+        for (const q of mates) {
+          const ang = Math.atan2(q.y - p.y, q.x - p.x)
+          const diff = Math.abs(Math.atan2(Math.sin(ang - p.face), Math.cos(ang - p.face)))
+          const dist = Math.hypot(q.x - p.x, q.y - p.y)
+          const score = Math.cos(diff) - dist / 2000
+          if (diff < 1.3 && score > bestScore) (best = q), (bestScore = score)
+        }
+        const tx = best ? best.x + best.vx * 0.3 : p.x + Math.cos(p.face) * 300
+        const ty = best ? best.y + best.vy * 0.3 : p.y + Math.sin(p.face) * 300
+        const dist = Math.hypot(tx - p.x, ty - p.y) || 1
+        const power = Math.min(820, 300 + dist * 1.15)
+        this.ball.vx = ((tx - this.ball.x) / dist) * power
+        this.ball.vy = ((ty - this.ball.y) / dist) * power
+        p.kickCd = 0.25
+        this.lastScorer = p.name
+        ev.kick = p.id
+      }
+      p.prevC = c
+      // △ carrinho: um arranque rápido para roubar a bola
+      const d = !!pad?.d
+      if (d && !p.prevD && p.tackle === 0 && !p.bot) {
+        p.vx += Math.cos(p.face) * 520
+        p.vy += Math.sin(p.face) * 520
+        p.tackle = 1.1
+        if (near) {
+          this.ball.vx += Math.cos(p.face) * 380
+          this.ball.vy += Math.sin(p.face) * 380
+          this.lastScorer = p.name
+        }
+      }
+      p.prevD = d
     }
 
     // choques entre jogadores
@@ -209,6 +271,61 @@ export class Football {
     return ev
   }
 
+  /** o "comando" dos jogadores do computador (guarda-redes e adversários) */
+  private botPad(p: PState): Pad {
+    const b = this.ball
+    const pad = { x: 0, y: 0, rx: 0, ry: 0, a: false, b: false, c: false, d: false, l1: false, r1: false, l2: false, r2: false, start: false, select: false, home: false } as Pad
+    const goalX = p.team === 0 ? 0 : W // a baliza que defende
+    const attackX = p.team === 0 ? W : 0
+    const toward = (tx: number, ty: number, slow = 30) => {
+      const dx = tx - p.x
+      const dy = ty - p.y
+      const d = Math.hypot(dx, dy)
+      if (d > slow) {
+        pad.x = dx / d
+        pad.y = dy / d
+      } else if (d > 4) {
+        pad.x = (dx / d) * (d / slow)
+        pad.y = (dy / d) * (d / slow)
+      }
+      return d
+    }
+    const dBall = Math.hypot(b.x - p.x, b.y - p.y)
+    const near = dBall < p.r + b.r + 16
+    if (p.bot === "gk") {
+      const line = p.team === 0 ? 36 : W - 36
+      const danger = Math.abs(b.x - goalX) < 260
+      if (danger && dBall < 120) toward(b.x, b.y, 10)
+      else toward(line + (p.team === 0 ? 1 : -1) * Math.min(40, Math.abs(b.x - goalX) / 10), Math.max(H / 2 - 85, Math.min(H / 2 + 85, b.y)), 20)
+      if (near) {
+        // aliviar para o lado do campo contrário
+        p.face = Math.atan2(H / 2 - p.y + (Math.random() - 0.5) * 300, attackX - p.x)
+        pad.a = p.kickCd === 0 && !p.prevA ? true : false
+      }
+      return pad
+    }
+    // jogador do computador: vai à bola e remata para a baliza
+    const mates = this.players.filter((q) => q.team === p.team && q.bot !== "gk")
+    const closest = mates.reduce((m, q) => (Math.hypot(b.x - q.x, b.y - q.y) < Math.hypot(b.x - m.x, b.y - m.y) ? q : m), mates[0])
+    if (closest === p) {
+      // aproxima-se por trás da bola, do lado contrário ao da baliza adversária
+      const ang = Math.atan2(H / 2 - b.y, attackX - b.x)
+      const behindX = b.x - Math.cos(ang) * 26
+      const behindY = b.y - Math.sin(ang) * 26
+      toward(dBall > 60 ? b.x : behindX, dBall > 60 ? b.y : behindY, 8)
+      pad.b = dBall > 160 && p.stamina > 0.5
+      if (near) {
+        p.face = Math.atan2(H / 2 + (Math.random() - 0.5) * 120 - p.y, attackX - p.x)
+        if (Math.abs(b.x - attackX) < 420) pad.a = !p.prevA
+        else pad.c = !p.prevC && Math.random() < 0.02
+      }
+    } else {
+      // os outros mantêm a posição entre a bola e a baliza
+      toward((b.x + goalX) / 2, H / 2 + (b.y - H / 2) * 0.6, 40)
+    }
+    return pad
+  }
+
   private goal(team: 0 | 1, ev: Events): Events {
     this.score[team]++
     this.scoredBy = team
@@ -222,21 +339,45 @@ export class Football {
   // ---------------------------------------------------------------------------
   draw(ctx: CanvasRenderingContext2D, cw: number, ch: number, t: number) {
     const pad = 40
-    const s = Math.min((cw - pad * 2) / W, (ch - pad * 2 - 70) / H)
+    const s = Math.min((cw - pad * 2) / (W + 120), (ch - pad * 2 - 70) / (H + 120))
     const ox = (cw - W * s) / 2
     const oy = (ch - H * s) / 2 + 30
-    ctx.fillStyle = "#0b2a17"
+    // estádio: bancadas com público
+    const sky = ctx.createLinearGradient(0, 0, 0, ch)
+    sky.addColorStop(0, "#0d1220")
+    sky.addColorStop(1, "#06080e")
+    ctx.fillStyle = sky
     ctx.fillRect(0, 0, cw, ch)
-
     ctx.save()
     ctx.translate(ox, oy)
     ctx.scale(s, s)
-    // relva às riscas
-    for (let i = 0; i < 11; i++) {
-      ctx.fillStyle = i % 2 ? "#2f9e4f" : "#2a9147"
-      ctx.fillRect((W / 11) * i, 0, W / 11 + 1, H)
+    const stand = (x: number, y: number, w: number, h: number) => {
+      ctx.fillStyle = "#1a2133"
+      ctx.fillRect(x, y, w, h)
+      const cols = ["#ff7a45", "#19e3b1", "#ffffff", "#4dabff", "#ffd23f", "#ff5d8f"]
+      for (let i = 0; i < (w * h) / 90; i++) {
+        const px = x + ((i * 37.7) % w)
+        const py = y + ((i * 13.3 + Math.floor((i * 37.7) / w) * 9) % h)
+        const jump = this.phase === "goal" ? Math.abs(Math.sin(t * 9 + i)) * 4 : Math.sin(t * 2 + i) * 0.6
+        ctx.fillStyle = cols[i % cols.length]
+        ctx.globalAlpha = 0.55
+        ctx.fillRect(px, py - jump, 4, 4)
+      }
+      ctx.globalAlpha = 1
     }
-    ctx.strokeStyle = "rgba(255,255,255,.85)"
+    stand(-60, -58, W + 120, 44)
+    stand(-60, H + 14, W + 120, 44)
+    // relva cortada às riscas (como num estádio)
+    for (let i = 0; i < 14; i++) {
+      ctx.fillStyle = i % 2 ? "#2f9e4f" : "#2a9147"
+      ctx.fillRect((W / 14) * i, 0, W / 14 + 1, H)
+    }
+    const vign = ctx.createRadialGradient(W / 2, H / 2, H * 0.2, W / 2, H / 2, W * 0.7)
+    vign.addColorStop(0, "rgba(255,255,255,.06)")
+    vign.addColorStop(1, "rgba(0,0,0,.25)")
+    ctx.fillStyle = vign
+    ctx.fillRect(0, 0, W, H)
+    ctx.strokeStyle = "rgba(255,255,255,.88)"
     ctx.lineWidth = 4
     ctx.strokeRect(2, 2, W - 4, H - 4)
     ctx.beginPath()
@@ -246,7 +387,7 @@ export class Football {
     ctx.beginPath()
     ctx.arc(W / 2, H / 2, 85, 0, Math.PI * 2)
     ctx.stroke()
-    ctx.fillStyle = "rgba(255,255,255,.85)"
+    ctx.fillStyle = "rgba(255,255,255,.88)"
     ctx.beginPath()
     ctx.arc(W / 2, H / 2, 5, 0, Math.PI * 2)
     ctx.fill()
@@ -254,65 +395,136 @@ export class Football {
       const x = side ? W - 150 : 0
       ctx.strokeRect(x, H / 2 - 160, 150, 320)
       ctx.strokeRect(side ? W - 60 : 0, H / 2 - 90, 60, 180)
+      ctx.beginPath()
+      ctx.arc(side ? W - 110 : 110, H / 2, 4, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.beginPath()
+      ctx.arc(side ? W - 110 : 110, H / 2, 70, side ? Math.PI * 0.62 : -Math.PI * 0.38, side ? Math.PI * 1.38 : Math.PI * 0.38)
+      ctx.stroke()
     }
-    // balizas
+    // balizas com rede
     for (const side of [0, 1]) {
-      ctx.fillStyle = "rgba(255,255,255,.18)"
-      ctx.fillRect(side ? W : -34, (H - GOAL) / 2, 34, GOAL)
-      ctx.strokeStyle = TEAM_COLORS[side]
+      const gx = side ? W : -34
+      const gy = (H - GOAL) / 2
+      ctx.fillStyle = "rgba(255,255,255,.1)"
+      ctx.fillRect(gx, gy, 34, GOAL)
+      ctx.strokeStyle = "rgba(255,255,255,.35)"
+      ctx.lineWidth = 1
+      for (let k = 0; k <= 34; k += 8) {
+        ctx.beginPath()
+        ctx.moveTo(gx + k, gy)
+        ctx.lineTo(gx + k, gy + GOAL)
+        ctx.stroke()
+      }
+      for (let k = 0; k <= GOAL; k += 8) {
+        ctx.beginPath()
+        ctx.moveTo(gx, gy + k)
+        ctx.lineTo(gx + 34, gy + k)
+        ctx.stroke()
+      }
+      ctx.strokeStyle = "#fff"
       ctx.lineWidth = 6
-      ctx.strokeRect(side ? W : -34, (H - GOAL) / 2, 34, GOAL)
+      ctx.beginPath()
+      ctx.moveTo(side ? W : 0, gy)
+      ctx.lineTo(side ? W + 34 : -34, gy)
+      ctx.lineTo(side ? W + 34 : -34, gy + GOAL)
+      ctx.lineTo(side ? W : 0, gy + GOAL)
+      ctx.stroke()
     }
 
-    // sombras + jogadores
+    // sombras
     const b = this.ball
     for (const p of this.players) {
-      ctx.fillStyle = "rgba(0,0,0,.25)"
+      ctx.fillStyle = "rgba(0,0,0,.28)"
       ctx.beginPath()
-      ctx.ellipse(p.x + 4, p.y + 7, p.r, p.r * 0.75, 0, 0, Math.PI * 2)
+      ctx.ellipse(p.x + 5, p.y + 8, p.r * 1.05, p.r * 0.7, 0, 0, Math.PI * 2)
       ctx.fill()
     }
+    // jogadores (vistos de cima: pés, corpo com a camisola, cabeça virada para onde corre)
     for (const p of this.players) {
-      ctx.fillStyle = TEAM_COLORS[p.team]
+      const kit = p.bot === "gk" ? "#ffd23f" : TEAM_COLORS[p.team]
+      const cs = Math.cos(p.face)
+      const sn = Math.sin(p.face)
+      const sw = Math.sin(p.step) * 7
+      ctx.fillStyle = "#1b1b1b"
+      for (const k of [-1, 1]) {
+        ctx.beginPath()
+        ctx.arc(p.x + cs * sw * k - sn * 8 * k, p.y + sn * sw * k + cs * 8 * k, 6, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.save()
+      ctx.translate(p.x, p.y)
+      ctx.rotate(p.face)
+      ctx.fillStyle = kit
       ctx.beginPath()
-      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2)
+      ctx.ellipse(0, 0, p.r * 0.72, p.r, 0, 0, Math.PI * 2)
       ctx.fill()
-      ctx.lineWidth = 4
-      ctx.strokeStyle = p.color
+      ctx.lineWidth = 3
+      ctx.strokeStyle = p.bot === "gk" ? "#222" : p.color
       ctx.stroke()
-      ctx.lineWidth = 2
-      ctx.strokeStyle = "rgba(0,0,0,.35)"
+      ctx.fillStyle = "#f1c7a3"
       ctx.beginPath()
-      ctx.arc(p.x, p.y, p.r + 2, 0, Math.PI * 2)
-      ctx.stroke()
+      ctx.arc(3, 0, p.r * 0.48, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = "#3b2416"
+      ctx.beginPath()
+      ctx.arc(-1, 0, p.r * 0.42, Math.PI * 0.5, Math.PI * 1.5)
+      ctx.fill()
+      ctx.restore()
+      if (p.tackle > 0.8) {
+        ctx.strokeStyle = "rgba(255,255,255,.5)"
+        ctx.lineWidth = 3
+        ctx.beginPath()
+        ctx.moveTo(p.x - cs * 30, p.y - sn * 30)
+        ctx.lineTo(p.x - cs * 55, p.y - sn * 55)
+        ctx.stroke()
+      }
       // raio de chuto quando perto da bola
-      if (Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r + 14) {
+      if (!p.bot && Math.hypot(b.x - p.x, b.y - p.y) < p.r + b.r + 16) {
         ctx.strokeStyle = "rgba(255,255,255,.7)"
         ctx.lineWidth = 2
         ctx.beginPath()
-        ctx.arc(p.x, p.y, p.r + 8, 0, Math.PI * 2)
+        ctx.arc(p.x, p.y, p.r + 9, 0, Math.PI * 2)
         ctx.stroke()
       }
-      // barra de energia
-      if (p.stamina < 0.98) {
+      // força do remate / energia
+      if (p.charge > 0.05) {
+        ctx.fillStyle = "rgba(0,0,0,.5)"
+        ctx.fillRect(p.x - 22, p.y + p.r + 6, 44, 7)
+        ctx.fillStyle = p.charge > 0.8 ? "#ff5d5d" : "#ffd23f"
+        ctx.fillRect(p.x - 22, p.y + p.r + 6, 44 * p.charge, 7)
+      } else if (!p.bot && p.stamina < 0.98) {
         ctx.fillStyle = "rgba(0,0,0,.4)"
         ctx.fillRect(p.x - 18, p.y + p.r + 6, 36, 5)
         ctx.fillStyle = p.stamina > 0.3 ? "#7CFFB2" : "#ff6b6b"
         ctx.fillRect(p.x - 18, p.y + p.r + 6, 36 * p.stamina, 5)
       }
-      ctx.font = "700 17px Inter, system-ui, sans-serif"
-      ctx.textAlign = "center"
-      ctx.lineWidth = 4
-      ctx.strokeStyle = "rgba(0,0,0,.6)"
-      ctx.strokeText(p.name.slice(0, 12), p.x, p.y - p.r - 10)
-      ctx.fillStyle = "#fff"
-      ctx.fillText(p.name.slice(0, 12), p.x, p.y - p.r - 10)
+      if (p.bot !== "gk") {
+        ctx.font = "700 16px Inter, system-ui, sans-serif"
+        ctx.textAlign = "center"
+        ctx.lineWidth = 4
+        ctx.strokeStyle = "rgba(0,0,0,.6)"
+        ctx.strokeText(p.name.slice(0, 12), p.x, p.y - p.r - 11)
+        ctx.fillStyle = p.bot ? "rgba(255,255,255,.7)" : "#fff"
+        ctx.fillText(p.name.slice(0, 12), p.x, p.y - p.r - 11)
+      }
     }
-    // bola
-    ctx.fillStyle = "rgba(0,0,0,.3)"
+    // bola (com sombra e a rodar)
+    const bs = Math.hypot(b.vx, b.vy)
+    ctx.fillStyle = "rgba(0,0,0,.32)"
     ctx.beginPath()
-    ctx.ellipse(b.x + 3, b.y + 5, b.r, b.r * 0.7, 0, 0, Math.PI * 2)
+    ctx.ellipse(b.x + 3 + bs * 0.004, b.y + 6, b.r, b.r * 0.7, 0, 0, Math.PI * 2)
     ctx.fill()
+    if (bs > 500) {
+      ctx.strokeStyle = "rgba(255,255,255,.25)"
+      ctx.lineWidth = b.r
+      ctx.lineCap = "round"
+      ctx.beginPath()
+      ctx.moveTo(b.x, b.y)
+      ctx.lineTo(b.x - b.vx * 0.04, b.y - b.vy * 0.04)
+      ctx.stroke()
+      ctx.lineCap = "butt"
+    }
     ctx.fillStyle = "#fff"
     ctx.beginPath()
     ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2)

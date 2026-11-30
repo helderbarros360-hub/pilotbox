@@ -100,6 +100,15 @@ service cloud.firestore {
       }
     }
 
+    // fila da partida rápida online (o id é o código da box)
+    match /queue/{code} {
+      allow get, list: if true;
+      allow create: if code.matches('^[A-Z0-9]{5}$') && request.resource.data.keys().hasOnly(['game', 'name', 'at', 'taken'])
+        && request.resource.data.taken == false && request.resource.data.name is string && request.resource.data.name.size() <= 20;
+      allow update: if resource.data.taken == false && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['taken', 'by']) && request.resource.data.taken == true;
+      allow delete: if true;
+    }
+
     // relatório de erros da box (só escrever; ninguém lê pela app)
     match /logs/{id} {
       allow create: if request.resource.data.keys().hasOnly(['kind', 'msg', 'extra', 'screen', 'build', 'app', 'platform', 'at'])
