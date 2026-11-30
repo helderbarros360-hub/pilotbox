@@ -14,7 +14,7 @@ import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, fullAppOpen, getLaunchers, getPcGames, installLauncher, onLauncherDownload, openLauncher, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, fullAppOpen, onAppUpdate, getLaunchers, getPcGames, installLauncher, onLauncherDownload, openLauncher, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -1387,6 +1387,9 @@ export default function TvApp() {
       }
       bump()
     })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    onAppUpdate(() => toast("Há uma versão nova da Pilotbox · instala-se sozinha quando fechares a app", "#19e3b1", <Download className="size-[2.2vh]" />))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   async function activateLauncher(it: Item) {
     if (nativePlatform() !== "desktop") {

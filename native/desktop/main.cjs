@@ -337,7 +337,28 @@ app.on("second-instance", () => {
   }
 })
 
+// ---------------------------------------------------------------- atualizações automáticas
+// a app procura versões novas no GitHub, descarrega-as em segundo plano e instala-as ao fechar
+function startUpdates() {
+  if (!app.isPackaged || process.platform === "darwin") return
+  let au
+  try {
+    au = require("electron-updater").autoUpdater
+  } catch {
+    return
+  }
+  au.autoDownload = true
+  au.autoInstallOnAppQuit = true
+  au.on("update-downloaded", (info) => box?.webContents.send("pb:update", info.version))
+  au.on("error", () => {})
+  const check = () => au.checkForUpdates().catch(() => {})
+  setTimeout(check, 15_000)
+  setInterval(check, 3 * 3600_000)
+  ipcMain.on("pb:install-update", () => au.quitAndInstall(true, true))
+}
+
 app.whenReady().then(() => {
+  startUpdates()
   // só as permissões de que a box precisa (ecrã inteiro, manter o ecrã ligado)
   const allow = ["fullscreen", "screen-wake-lock", "clipboard-sanitized-write"]
   for (const s of [session.defaultSession, session.fromPartition("persist:apps")]) s.setPermissionRequestHandler((_wc, perm, cb) => cb(allow.includes(perm)))

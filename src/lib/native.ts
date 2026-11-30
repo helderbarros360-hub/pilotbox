@@ -13,6 +13,8 @@ type DesktopBridge = {
   launchers?: () => Promise<Record<string, boolean>>
   installLauncher?: (name: string) => Promise<"ok" | "page" | "busy" | "error">
   onDownload?: (cb: (d: { name: string; p: number }) => void) => void
+  onUpdate?: (cb: (version: string) => void) => void
+  installUpdate?: () => void
   quit(): void
   onAppClosed(cb: () => void): void
 }
@@ -177,4 +179,9 @@ export async function installLauncher(name: string) {
 }
 export function onLauncherDownload(cb: (d: { name: string; p: number }) => void) {
   window.pilotboxNative?.onDownload?.(cb)
+}
+
+/** a app de computador descarregou uma versão nova (instala-se ao fechar) */
+export function onAppUpdate(cb: (version: string) => void) {
+  window.pilotboxNative?.onUpdate?.(cb)
 }

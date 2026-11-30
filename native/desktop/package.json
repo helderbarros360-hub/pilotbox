@@ -20,11 +20,57 @@
     "appId": "pt.pilotbox.app",
     "productName": "Pilotbox",
     "artifactName": "Pilotbox-${os}-${arch}.${ext}",
-    "files": ["main.cjs", "preload.cjs", "app-preload.cjs", "offline.html", "build/icon.png"],
-    "directories": { "buildResources": "build", "output": "out" },
-    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png" },
-    "nsis": { "oneClick": true, "perMachine": false, "createDesktopShortcut": true, "createStartMenuShortcut": true, "shortcutName": "Pilotbox" },
-    "mac": { "target": ["dmg"], "category": "public.app-category.games", "icon": "build/icon.png" },
-    "linux": { "target": ["AppImage"], "category": "Game", "icon": "build/icon.png" }
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "app-preload.cjs",
+      "offline.html",
+      "build/icon.png"
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "out"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Pilotbox"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.games",
+      "icon": "build/icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Game",
+      "icon": "build/icon.png"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/helderbarros360-hub/pilotbox/releases/latest/download"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
   }
 }
