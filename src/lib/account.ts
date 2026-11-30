@@ -30,6 +30,7 @@ export function connFor(profileId: string): Promise<Conn | null> {
     const name = `pb-${profileId}`
     const app = getApps().find((x) => x.name === name) ?? initializeApp(c, name)
     const auth = a.getAuth(app)
+    auth.languageCode = "pt" // e-mails da conta em português
     await a.setPersistence(auth, a.browserLocalPersistence).catch(() => {})
     await (auth as Auth & { authStateReady?: () => Promise<void> }).authStateReady?.()
     return { app, auth, db: f.getFirestore(app), a, f }
@@ -59,14 +60,33 @@ const msg = (e: unknown) => {
 }
 
 /** cria a conta Pilotbox para este utilizador (se já tinha sessão anónima, mantém o ID online) */
-export async function signUp(profileId: string, email: string, password: string, data: CloudUser): Promise<{ uid?: string; error?: string }> {
+/** envia o e-mail de confirmação (com link de volta à Pilotbox; se o domínio não estiver autorizado, sem link) */
+async function sendVerify(c: Conn, user: User, strict = false) {
+  try {
+    await c.a.sendEmailVerification(user, { url: `${location.origin}/conta-confirmada` })
+  } catch {
+    try {
+      await c.a.sendEmailVerification(user)
+    } catch (e) {
+      if (strict) throw e
+    }
+  }
+}
+/** "manter sessão iniciada": guarda a sessão neste aparelho; senão acaba quando fechas a Pilotbox */
+async function remember(c: Conn, keep: boolean) {
+  await c.a.setPersistence(c.auth, keep ? c.a.browserLocalPersistence : c.a.browserSessionPersistence).catch(() => {})
+}
+export async function signUp(profileId: string, email: string, password: string, data: CloudUser, keep = true): Promise<{ uid?: string; error?: string }> {
   const c = await connFor(profileId)
   if (!c) return { error: "Sem ligação ao servidor" }
   try {
+    await remember(c, keep)
     const cur = c.auth.currentUser
     const cred = c.a.EmailAuthProvider.credential(email.trim(), password)
     const user = cur?.isAnonymous ? (await c.a.linkWithCredential(cur, cred)).user : (await c.a.createUserWithEmailAndPassword(c.auth, email.trim(), password)).user
     await saveCloud(profileId, data)
+    // e-mail de confirmação (o link abre a página de volta da Pilotbox)
+    await sendVerify(c, user)
     return { uid: user.uid }
   } catch (e) {
     return { error: msg(e) }
@@ -74,13 +94,14 @@ export async function signUp(profileId: string, email: string, password: string,
 }
 
 /** entra numa conta Pilotbox que já existe e traz os dados dela */
-export async function signIn(profileId: string, email: string, password: string): Promise<{ uid?: string; data?: CloudUser; error?: string }> {
+export async function signIn(profileId: string, email: string, password: string, keep = true): Promise<{ uid?: string; data?: CloudUser; error?: string; verified?: boolean }> {
   const c = await connFor(profileId)
   if (!c) return { error: "Sem ligação ao servidor" }
   try {
+    await remember(c, keep)
     const { user } = await c.a.signInWithEmailAndPassword(c.auth, email.trim(), password)
     const snap = await c.f.getDoc(c.f.doc(c.db, "users", user.uid)).catch(() => null)
-    return { uid: user.uid, data: (snap?.data() as CloudUser | undefined) ?? undefined }
+    return { uid: user.uid, data: (snap?.data() as CloudUser | undefined) ?? undefined, verified: user.emailVerified }
   } catch (e) {
     return { error: msg(e) }
   }
@@ -116,3 +137,30 @@ export async function accountEmail(profileId: string): Promise<string | null> {
   const u = c?.auth.currentUser
   return u && !u.isAnonymous ? u.email : null
 }
+
+/** a pessoa já clicou no link de confirmação do e-mail? */
+export async function isVerified(profileId: string): Promise<boolean> {
+  const c = await connFor(profileId)
+  const u = c?.auth.currentUser
+  if (!u || u.isAnonymous) return false
+  await u.reload().catch(() => {})
+  return !!c!.auth.currentUser?.emailVerified
+}
+export async function resendVerification(profileId: string): Promise<string | null> {
+  const c = await connFor(profileId)
+  const u = c?.auth.currentUser
+  if (!c || !u) return "Sem sessão"
+  try {
+    await sendVerify(c, u, true)
+    return null
+  } catch (e) {
+    return msg(e)
+  }
+}
+/** regras de uma palavra-passe forte (devolve o que falta, ou null se está boa) */
+export function passwordProblem(pw: string): string | null {
+  if (pw.length < 8) return "A palavra-passe tem de ter pelo menos 8 caracteres"
+  if (!/[a-zA-Z]/.test(pw) || !/\d/.test(pw)) return "A palavra-passe tem de ter letras e números"
+  return null
+}
+export const emailOk = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e.trim())

@@ -20,13 +20,13 @@ import { FULL_APPS, epicBridge, markAppOpen, openInBox, type EpicGame, fullAppOp
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
 type SyncMsg = Extract<ToPhone, { t: "sync" }>
-type KbPurpose = "yt" | "join" | "handle" | "add" | "email" | "password"
-const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: "Código da box do teu amigo", handle: "Escolhe o teu ID online", add: "ID online do teu amigo", email: "E-mail da conta Pilotbox", password: "Palavra-passe" }
+type KbPurpose = "yt" | "join" | "handle" | "add" | "email" | "password" | "field"
+const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: "Código da box do teu amigo", handle: "Escolhe o teu ID online", add: "ID online do teu amigo", email: "E-mail da conta Pilotbox", password: "Palavra-passe", field: "" }
 // no e-mail e na palavra-passe o "ç" dá lugar ao "@"
 const kbRows = (p: KbPurpose) => (p === "email" || p === "password" ? KB_ROWS.map((r) => r.replace("ç", "@")) : KB_ROWS)
 const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
-type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "lobby" | "game" | "end"
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "lobby" | "game" | "end"
 type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite" | "menu"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
@@ -364,7 +364,8 @@ export default function TvApp() {
     // YouTube
     yt: { tab: 1, zone: "grid" as "tabs" | "grid" | "player", f: 0, items: [] as Video[], next: "", loading: false, error: "", query: "", title: "", playing: null as Video | null, full: false, time: 0, paused: false },
     // teclado no ecrã (pesquisas)
-    kb: { text: "", key: 11, caps: false, purpose: "yt" as KbPurpose },
+    kb: { text: "", key: 11, caps: false, purpose: "yt" as KbPurpose, title: "" },
+    su: { mode: "up" as "up" | "in", forId: null as string | null, avatar: 0, name: "", email: "", pw: "", pw2: "", handle: "", terms: false, remember: true, f: 0, busy: false, err: "" },
     // amigos
     fr: { tab: 0, zone: "list" as "tabs" | "list", f: 0 },
     ep: { f: 0 },
@@ -954,69 +955,172 @@ export default function TvApp() {
     menuCb.current = null
     if (id && id !== "cancel") cb?.(id)
   }
-  /** entra numa conta Pilotbox: num utilizador novo (profileId null) ou neste utilizador */
+  // ---- formulário de conta (criar / entrar), como numa consola a sério
+  const SU_FIELDS = { up: ["avatar", "name", "email", "pw", "pw2", "handle", "terms", "remember", "submit"], in: ["email", "pw", "remember", "submit", "forgot"] } as const
+  function openAccountForm(mode: "up" | "in", forId: string | null) {
+    const u = ui.current
+    const p = forId ? profiles.get().find((x) => x.id === forId) : null
+    u.su = { mode, forId, avatar: p?.avatar ?? profiles.get().length % AVATARS.length, name: p?.name ?? "", email: p?.email ?? "", pw: "", pw2: "", handle: "", terms: false, remember: true, f: mode === "in" && p?.email ? 1 : 0, busy: false, err: "" }
+    sfx.select()
+    go("signup")
+  }
   function accountSignIn(profileId: string | null) {
-    ask("email", (email) =>
-      ask("password", async (pw) => {
-        const id = profileId ?? newProfileId()
-        toast("A entrar na conta…", "#4dabff", <Users className="size-[2.2vh]" />)
-        const r = await account.signIn(id, email, pw)
-        if (r.error || !r.uid) {
-          sfx.no()
-          return toast(r.error ?? "Erro", "#ff5d5d")
-        }
-        const d = r.data
-        const same = profiles.get().find((p) => p.uid === r.uid && p.id !== id)
-        if (same && !profileId) {
-          toast(`${same.name} já está nesta box`, "#ffb84d")
-          return pickUser(profiles.get().findIndex((p) => p.id === same.id))
-        }
-        const patch = { uid: r.uid, email: email.trim(), ...(d?.acc ? { acc: d.acc } : {}), ...(d?.wallpaper && d.wallpaper !== "custom" ? { wallpaper: d.wallpaper } : {}) }
-        if (profileId) {
-          updateProfile(profileId, { ...patch, ...(d ? { name: d.name, avatar: d.avatar } : {}) })
-          social.signInAccount(profileId, d?.acc ?? profiles.get().find((p) => p.id === profileId)?.acc ?? null)
-        } else {
-          createProfile(d?.name ?? email.split("@")[0].slice(0, 16), d?.avatar ?? 0, { id, ...patch })
-          pickUser(profiles.get().findIndex((p) => p.id === id))
-        }
-        sfx.join()
-        toast(`Bem-vindo de volta, ${d?.name ?? email}!`, "#19e3b1", <Check className="size-[2.2vh]" />)
-        bump()
-      }),
-    )
+    openAccountForm("in", profileId)
   }
-  /** cria a conta Pilotbox: para um utilizador novo (com nome e avatar) ou para este utilizador */
-  function accountSignUp(profileId: string | null, name: string, avatar: number) {
-    ask("email", (email) =>
-      ask("password", async (pw) => {
-        if (pw.length < 6) {
-          sfx.no()
-          return toast("A palavra-passe tem de ter pelo menos 6 caracteres", "#ffb84d")
-        }
-        const id = profileId ?? newProfileId()
-        const existing = profileId ? profiles.get().find((p) => p.id === profileId) : null
-        toast("A criar a tua conta…", "#4dabff", <Users className="size-[2.2vh]" />)
-        const r = await account.signUp(id, email, pw, { name, avatar, ...(existing?.acc ? { acc: existing.acc } : {}), ...(existing?.wallpaper ? { wallpaper: existing.wallpaper } : {}) })
-        if (r.error || !r.uid) {
-          sfx.no()
-          return toast(r.error ?? "Erro", "#ff5d5d")
-        }
-        if (profileId) updateProfile(profileId, { uid: r.uid, email: email.trim() })
-        else {
-          createProfile(name, avatar, { id, uid: r.uid, email: email.trim() })
-          pickUser(profiles.get().findIndex((p) => p.id === id))
-        }
-        sfx.join()
-        toast(`Conta criada! Entra com ${email.trim()} em qualquer box`, "#19e3b1", <Check className="size-[2.2vh]" />)
-        bump()
-      }),
-    )
+  function accountSignUp(profileId: string | null, name?: string, avatar?: number) {
+    openAccountForm("up", profileId)
+    if (name) ui.current.su.name = name
+    if (avatar !== undefined) ui.current.su.avatar = avatar
   }
-  function accountReset() {
-    ask("email", async (email) => {
-      const err = await account.resetPassword(email)
-      toast(err ?? `Enviei um e-mail para ${email} para mudares a palavra-passe`, err ? "#ff5d5d" : "#19e3b1")
-    })
+  function suEdit(field: string) {
+    const su = ui.current.su
+    const set = (k: "name" | "email" | "pw" | "pw2" | "handle") => (v: string) => {
+      su[k] = v
+      su.err = ""
+      bump()
+    }
+    if (field === "name") ask("field", set("name"), { title: "O teu nome", text: su.name })
+    if (field === "email") ask("email", set("email"), { text: su.email })
+    if (field === "pw") ask("password", set("pw"), { title: "Palavra-passe (8+ caracteres, letras e números)" })
+    if (field === "pw2") ask("password", set("pw2"), { title: "Confirma a palavra-passe" })
+    if (field === "handle") ask("field", (v) => set("handle")(v.toLowerCase().replace(/[^a-z0-9_]/g, "")), { title: "ID online (como os amigos te encontram)", text: su.handle })
+  }
+  function navSignup(ps: Press[]) {
+    const u = ui.current
+    const su = u.su
+    const fields = SU_FIELDS[su.mode]
+    for (const p of ps) {
+      if (su.busy) continue
+      const field = fields[su.f]
+      if (p.up || p.down) {
+        su.f = clamp(su.f + (p.down ? 1 : -1), 0, fields.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (field === "avatar" && (p.left || p.right)) {
+        su.avatar = (su.avatar + (p.right ? 1 : AVATARS.length - 1)) % AVATARS.length
+        sfx.tick()
+        bump()
+      }
+      if (p.b) {
+        sfx.back()
+        go(su.forId ? "settings" : "users")
+      }
+      if (p.start) suSubmit()
+      if (!p.a) continue
+      if (field === "terms") su.terms = !su.terms
+      else if (field === "remember") su.remember = !su.remember
+      else if (field === "submit") suSubmit()
+      else if (field === "forgot") accountReset(su.email)
+      else if (field !== "avatar") suEdit(field)
+      sfx.tick()
+      bump()
+    }
+  }
+  async function suSubmit() {
+    const u = ui.current
+    const su = u.su
+    const fail = (m: string) => {
+      su.err = m
+      sfx.no()
+      bump()
+    }
+    if (!account.emailOk(su.email)) return fail("Escreve um e-mail válido")
+    if (!su.pw) return fail("Escreve a palavra-passe")
+    if (su.mode === "up") {
+      if (!su.name.trim()) return fail("Escreve o teu nome")
+      const pp = account.passwordProblem(su.pw)
+      if (pp) return fail(pp)
+      if (su.pw !== su.pw2) return fail("As palavras-passe não são iguais")
+      if (su.handle && !social.handleOk(su.handle)) return fail("O ID online tem de ter 3 a 16 letras, números ou _")
+      if (!su.terms) return fail("Tens de aceitar os Termos e a Privacidade")
+    }
+    su.busy = true
+    su.err = ""
+    bump()
+    const id = su.forId ?? newProfileId()
+    if (su.mode === "in") {
+      const r = await account.signIn(id, su.email, su.pw, su.remember)
+      su.busy = false
+      if (r.error || !r.uid) return fail(r.error ?? "Erro")
+      const d = r.data
+      const same = profiles.get().find((p) => p.uid === r.uid && p.id !== id)
+      if (same && !su.forId) {
+        toast(`${same.name} já está nesta box`, "#ffb84d")
+        return pickUser(profiles.get().findIndex((p) => p.id === same.id))
+      }
+      const patch = { uid: r.uid, email: su.email.trim(), ...(d?.acc ? { acc: d.acc } : {}), ...(d?.wallpaper && d.wallpaper !== "custom" ? { wallpaper: d.wallpaper } : {}) }
+      if (su.forId) {
+        updateProfile(su.forId, { ...patch, ...(d ? { name: d.name, avatar: d.avatar } : {}) })
+        social.signInAccount(su.forId, d?.acc ?? null)
+        go(profiles.get().find((p) => p.id === current.get()) ? "home" : "users")
+      } else {
+        createProfile(d?.name ?? su.email.split("@")[0].slice(0, 16), d?.avatar ?? 0, { id, ...patch })
+        pickUser(profiles.get().findIndex((p) => p.id === id))
+      }
+      sfx.join()
+      toast(`Bem-vindo de volta, ${d?.name ?? su.email}!`, "#19e3b1", <Check className="size-[2.2vh]" />)
+      if (!r.verified) toast("Ainda não confirmaste o teu e-mail · vê a tua caixa de correio", "#ffb84d")
+      return
+    }
+    const existing = su.forId ? profiles.get().find((p) => p.id === su.forId) : null
+    const r = await account.signUp(id, su.email, su.pw, { name: su.name.trim(), avatar: su.avatar, ...(existing?.acc ? { acc: existing.acc } : {}), ...(existing?.wallpaper ? { wallpaper: existing.wallpaper } : {}) }, su.remember)
+    if (r.error || !r.uid) {
+      su.busy = false
+      return fail(r.error ?? "Erro")
+    }
+    if (su.forId) updateProfile(su.forId, { uid: r.uid, email: su.email.trim(), name: su.name.trim(), avatar: su.avatar })
+    else createProfile(su.name.trim(), su.avatar, { id, uid: r.uid, email: su.email.trim() })
+    // ID online escolhido no registo
+    if (su.handle && !existing?.acc) {
+      const h = await social.createAccount(su.handle, su.avatar, id)
+      if (h.id) {
+        updateProfile(id, { acc: h.id })
+        account.saveCloud(id, { acc: h.id })
+      } else toast(h.error ?? "Não consegui criar o ID online · podes criá-lo nos Amigos", "#ffb84d")
+    }
+    su.busy = false
+    su.f = 0
+    sfx.join()
+    go("verify")
+  }
+  async function verifyCheck() {
+    const id = ui.current.su.forId ?? profiles.get().find((p) => p.email === ui.current.su.email.trim())?.id
+    if (!id) return
+    const ok = await account.isVerified(id)
+    if (!ok) {
+      sfx.no()
+      return toast("Ainda não está confirmado · abre o e-mail e carrega no link", "#ffb84d")
+    }
+    sfx.join()
+    toast("E-mail confirmado! A tua conta está pronta.", "#19e3b1", <Check className="size-[2.2vh]" />)
+    pickUser(profiles.get().findIndex((p) => p.id === id))
+  }
+  function navVerify(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.left || p.right || p.up || p.down) {
+        u.su.f = (u.su.f + (p.right || p.down ? 1 : 2)) % 3
+        sfx.tick()
+        bump()
+      }
+      if (p.a) {
+        const id = u.su.forId ?? profiles.get().find((x) => x.email === u.su.email.trim())?.id
+        if (u.su.f === 0) verifyCheck()
+        if (u.su.f === 1 && id) account.resendVerification(id).then((e) => toast(e ?? `Enviei outra vez para ${u.su.email}`, e ? "#ff5d5d" : "#19e3b1"))
+        if (u.su.f === 2 && id) pickUser(profiles.get().findIndex((x) => x.id === id))
+      }
+    }
+  }
+  function accountReset(email0 = "") {
+    ask(
+      "email",
+      async (email) => {
+        const err = await account.resetPassword(email)
+        toast(err ?? `Enviei um e-mail para ${email} para mudares a palavra-passe`, err ? "#ff5d5d" : "#19e3b1")
+      },
+      { text: email0 },
+    )
   }
   function accountMenu() {
     const who0 = me()
@@ -1034,6 +1138,7 @@ export default function TvApp() {
       { id: "reset", label: "Esqueci-me da palavra-passe" },
     ], (id) => {
       if (id === "up") accountSignUp(who0.id, who0.name, who0.avatar)
+
       if (id === "in") accountSignIn(who0.id)
       if (id === "reset") accountReset()
     })
@@ -1224,6 +1329,8 @@ export default function TvApp() {
         else if (u.screen === "guest") navGuest(presses)
         else if (u.screen === "friends") navFriends(presses)
         else if (u.screen === "epic") navEpic(presses)
+        else if (u.screen === "signup") navSignup(presses)
+        else if (u.screen === "verify") navVerify(presses)
         else if (u.overlay === "online") navOnlineMenu(presses)
         else if (u.screen === "lobby") navLobby(presses)
         else if (u.screen === "end") navEnd(presses)
@@ -1321,6 +1428,15 @@ export default function TvApp() {
     const list = profiles.get()
     if (i >= list.length) return startNewUser(null)
     const p = list[i]
+    // conta Pilotbox sem "manter sessão": pede a palavra-passe outra vez (como na PS)
+    if (p.uid && !ui.current.su.busy) {
+      account.accountEmail(p.id).then((email) => {
+        if (!email && ui.current.screen !== "signup") {
+          toast("A sessão terminou · entra outra vez na tua conta", "#ffb84d")
+          openAccountForm("in", p.id)
+        }
+      })
+    }
     signIn(p.id)
     social.signInAccount(p.id, p.acc ?? null)
     sfx.select()
@@ -1348,7 +1464,7 @@ export default function TvApp() {
         { id: "reset", label: "Esqueci-me da palavra-passe" },
       ], (id) => {
         if (id === "signin") return accountSignIn(null)
-        if (id === "signup") return startNewUser(null, true)
+        if (id === "signup") return openAccountForm("up", null)
         if (id === "local") return startLocalUser()
         if (id === "reset") return accountReset()
       }, true)
@@ -1962,13 +2078,18 @@ export default function TvApp() {
   }
   const kbNext = useRef<((v: string) => void) | null>(null)
   /** pede um texto (e-mail, palavra-passe…) e continua com ele */
-  function ask(purpose: KbPurpose, then: (v: string) => void) {
+  function ask(purpose: KbPurpose, then: (v: string) => void, opts: { title?: string; text?: string } = {}) {
     kbNext.current = then
     openKeyboard(purpose)
+    ui.current.kb.title = opts.title ?? ""
+    ui.current.kb.text = opts.text ?? ""
+    if (purpose === "field") ui.current.kb.caps = !opts.text
+    syncTyping()
+    bump()
   }
   function openKeyboard(purpose: KbPurpose = "yt") {
     const u = ui.current
-    u.kb = { text: purpose === "yt" ? u.yt.query : "", key: purpose === "join" ? 0 : 11, caps: purpose === "join", purpose }
+    u.kb = { text: purpose === "yt" ? u.yt.query : "", key: purpose === "join" ? 0 : 11, caps: purpose === "join", purpose, title: "" }
     u.overlay = "keyboard"
     sfx.select()
     syncTyping()
@@ -1976,7 +2097,7 @@ export default function TvApp() {
   }
   function syncTyping() {
     const on = ui.current.overlay === "keyboard"
-    const label = KB_TITLE[ui.current.kb.purpose]
+    const label = ui.current.kb.title || KB_TITLE[ui.current.kb.purpose]
     const shown = ui.current.kb.purpose === "password" ? "•".repeat(ui.current.kb.text.length) : ui.current.kb.text
     for (const [id, r] of remotes.current) if (!boxes.current.has(id)) r.send({ t: "typing", on, text: shown, label })
   }
@@ -1987,11 +2108,11 @@ export default function TvApp() {
     const q = raw.trim()
     u.overlay = null
     syncTyping()
-    if (u.kb.purpose === "email" || u.kb.purpose === "password") {
+    if (u.kb.purpose === "email" || u.kb.purpose === "password" || u.kb.purpose === "field") {
       const next = kbNext.current
       kbNext.current = null
       bump()
-      if (q && next) next(u.kb.purpose === "password" ? raw : q)
+      if (next && (q || u.kb.purpose === "field")) next(u.kb.purpose === "password" ? raw : q)
       return
     }
     if (!q) return bump()
@@ -3130,7 +3251,7 @@ export default function TvApp() {
       {u.overlay === "keyboard" && (
         <div className="fixed inset-0 z-40 grid place-items-center bg-black/80 backdrop-blur-md">
           <div className="flex flex-col items-center">
-            <p className="mb-[2vh] text-[3vh] font-extrabold">{KB_TITLE[u.kb.purpose]}</p>
+            <p className="mb-[2vh] text-[3vh] font-extrabold">{u.kb.title || KB_TITLE[u.kb.purpose]}</p>
             {(u.kb.purpose === "handle" || u.kb.purpose === "add") && <p className="-mt-[1vh] mb-[2vh] text-[1.8vh] text-white/55">3 a 16 letras, números ou _ · é assim que os amigos te encontram</p>}
             <div className="mb-[2.4vh] flex h-[8vh] w-[80vh] items-center rounded-[1.6vh] bg-white/10 px-[2.4vh] text-[3.4vh] font-bold">
               {u.kb.purpose === "join" ? <Globe className="mr-[1vh] size-[3.4vh]" /> : u.kb.purpose === "yt" ? "🔍\u00a0" : <Users className="mr-[1vh] size-[3.4vh]" />}
@@ -3293,6 +3414,127 @@ export default function TvApp() {
   }
 
   // ------------------------------------------------------------------ novo utilizador / editar
+  if (u.screen === "signup") {
+    const su = u.su
+    const fields = SU_FIELDS[su.mode]
+    const on = (k: string) => fields[su.f] === k
+    const row = (k: string, label: string, value: ReactNode, placeholder: string) => (
+      <button
+        key={k}
+        onClick={() => {
+          su.f = fields.indexOf(k as never)
+          suEdit(k)
+          bump()
+        }}
+        className={`flex w-full items-center gap-[2vh] rounded-[1.6vh] px-[2.4vh] py-[1.5vh] text-left transition-all ${on(k) ? "bg-white text-black" : "bg-white/[.07]"}`}
+      >
+        <span className={`w-[24vh] shrink-0 text-[1.8vh] font-semibold ${on(k) ? "text-black/60" : "text-white/55"}`}>{label}</span>
+        <span className="truncate text-[2.2vh] font-bold">{value || <span className={on(k) ? "text-black/35" : "text-white/30"}>{placeholder}</span>}</span>
+      </button>
+    )
+    const check = (k: string, label: ReactNode, v: boolean) => (
+      <button
+        key={k}
+        onClick={() => {
+          su.f = fields.indexOf(k as never)
+          if (k === "terms") su.terms = !su.terms
+          else su.remember = !su.remember
+          bump()
+        }}
+        className={`flex w-full items-center gap-[1.6vh] rounded-[1.6vh] px-[2.4vh] py-[1.3vh] text-left text-[1.9vh] ${on(k) ? "bg-white text-black" : "bg-white/[.04]"}`}
+      >
+        <span className={`grid size-[3vh] shrink-0 place-items-center rounded-[0.7vh] border-[0.3vh] ${v ? "border-mint bg-mint text-black" : on(k) ? "border-black/40" : "border-white/40"}`}>{v && <Check className="size-[2.2vh]" />}</span>
+        {label}
+      </button>
+    )
+    return (
+      <div className="fixed inset-0 overflow-hidden bg-[#07080c] text-white">
+        <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-30" style={{ backgroundImage: "url(/wallpapers/aurora.svg)" }} />
+        <div className="relative mx-auto flex h-full max-w-[96vh] flex-col justify-center px-[3vh]">
+          <p className="flex items-center gap-[1.4vh] text-[1.9vh] font-bold uppercase tracking-[.2em] text-mint">
+            <img src="/logo.svg" alt="" className="size-[3.4vh]" /> Conta Pilotbox
+          </p>
+          <p className="mt-[1vh] text-[4.4vh] font-black leading-tight">{su.mode === "up" ? "Criar a tua conta" : "Entrar na tua conta"}</p>
+          <p className="mb-[2.6vh] mt-[0.6vh] text-[1.9vh] text-white/60">{su.mode === "up" ? "Uma conta para todas as boxes: o mesmo nome, avatar, ID online e amigos em qualquer aparelho." : "Entra com o e-mail e a palavra-passe da tua conta Pilotbox."}</p>
+          <div className="flex flex-col gap-[1vh]">
+            {su.mode === "up" && (
+              <div className={`flex items-center gap-[2vh] rounded-[1.6vh] px-[2.4vh] py-[1vh] ${on("avatar") ? "bg-white/15 ring-[0.4vh] ring-white" : "bg-white/[.07]"}`}>
+                <span className="w-[24vh] text-[1.8vh] font-semibold text-white/55">Avatar</span>
+                <span className="text-[2.4vh] text-white/50">◀</span>
+                <Avatar i={su.avatar} size={6} />
+                <span className="text-[2.4vh] text-white/50">▶</span>
+              </div>
+            )}
+            {su.mode === "up" && row("name", "Nome", su.name, "Como te chamas")}
+            {row("email", "E-mail", su.email, "o.teu@email.com")}
+            {row("pw", "Palavra-passe", su.pw && "•".repeat(su.pw.length), su.mode === "up" ? "8+ caracteres, letras e números" : "A tua palavra-passe")}
+            {su.mode === "up" && row("pw2", "Confirmar palavra-passe", su.pw2 && "•".repeat(su.pw2.length), "Escreve outra vez")}
+            {su.mode === "up" && row("handle", "ID online (opcional)", su.handle, "ex.: helder_gaia")}
+            {su.mode === "up" &&
+              check(
+                "terms",
+                <span>
+                  Li e aceito os <b>Termos</b> e a <b>Política de Privacidade</b> da Pilotbox <span className="opacity-60">(pilotbox.pages.dev/termos)</span>
+                </span>,
+                su.terms,
+              )}
+            {check("remember", "Manter sessão iniciada neste aparelho", su.remember)}
+            <button
+              onClick={() => suSubmit()}
+              className={`mt-[1vh] rounded-full py-[1.8vh] text-[2.4vh] font-extrabold transition-all ${on("submit") ? "scale-[1.02] bg-mint text-black" : "bg-white/15"} ${su.busy ? "animate-pulse" : ""}`}
+            >
+              {su.busy ? "Um momento…" : su.mode === "up" ? "Criar conta" : "Entrar"}
+            </button>
+            {su.mode === "in" && (
+              <button onClick={() => accountReset(su.email)} className={`rounded-full py-[1.2vh] text-[1.9vh] font-semibold ${on("forgot") ? "bg-white text-black" : "text-white/60"}`}>
+                Esqueci-me da palavra-passe
+              </button>
+            )}
+            {su.err && <p className="mt-[0.6vh] rounded-[1.2vh] bg-[#ff5d5d]/15 px-[2vh] py-[1.2vh] text-[1.9vh] font-semibold text-[#ff8a8a]">{su.err}</p>}
+          </div>
+          <div className="mt-[2.4vh]">
+            <Hints items={[["a", "Escrever / escolher"], ["start", su.mode === "up" ? "Criar conta" : "Entrar"], ["b", "Voltar"]]} />
+          </div>
+        </div>
+        {overlays}
+      </div>
+    )
+  }
+
+  if (u.screen === "verify") {
+    const su = u.su
+    return (
+      <div className="fixed inset-0 overflow-hidden bg-[#07080c] text-white">
+        <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-30" style={{ backgroundImage: "url(/wallpapers/aurora.svg)" }} />
+        <div className="relative mx-auto flex h-full max-w-[90vh] flex-col items-center justify-center px-[3vh] text-center">
+          <div className="grid size-[14vh] place-items-center rounded-full bg-mint/15 text-[7vh]">✉️</div>
+          <p className="mt-[3vh] text-[4.4vh] font-black">Confirma o teu e-mail</p>
+          <p className="mt-[1.2vh] text-[2.1vh] text-white/70">
+            Enviámos um e-mail para <b className="text-white">{su.email}</b>. Abre-o e carrega no link para ativar a conta. Se não o vires, procura no Spam.
+          </p>
+          <div className="mt-[4vh] flex flex-wrap justify-center gap-[1.4vh]">
+            {["Já confirmei", "Reenviar e-mail", "Fazer isto mais tarde"].map((l, i) => (
+              <button
+                key={l}
+                onClick={() => {
+                  su.f = i
+                  navVerify([{ a: true } as Press])
+                }}
+                className={`rounded-full px-[3.4vh] py-[1.6vh] text-[2.1vh] font-bold ${su.f === i ? (i === 0 ? "bg-mint text-black" : "bg-white text-black") : "bg-white/10"}`}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+          <div className="mt-[3vh]">
+            <Hints items={[["a", "Escolher"]]} />
+          </div>
+        </div>
+        {overlays}
+      </div>
+    )
+  }
+
   if (u.screen === "newuser") {
     const nu = u.nu
     const shown = (ch: string) => (nu.caps || nu.name === "" || nu.name.endsWith(" ") ? ch.toUpperCase() : ch)

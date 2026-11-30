@@ -139,7 +139,12 @@ export async function signInAccount(profileId: string, accId: string | null) {
 }
 
 /** cria o ID online do utilizador da box; devolve o id da conta ou uma mensagem de erro */
-export async function createAccount(handle: string, avatar: number): Promise<{ id?: string; error?: string }> {
+export async function createAccount(handle: string, avatar: number, profileId?: string): Promise<{ id?: string; error?: string }> {
+  if (profileId && profileId !== profileKey) {
+    profileKey = profileId
+    fb = null
+    uid = ""
+  }
   const h = handle.trim().toLowerCase()
   if (!HANDLE.test(h)) return { error: "O ID tem de ter 3 a 16 letras, números ou _" }
   if (!(await boot()) || !fb) return { error: "Sem ligação ao servidor dos amigos" }
