@@ -103,9 +103,23 @@ function openApp(url, kind) {
   fitApp()
   const wc = v.webContents
   wc.setUserAgent(UA[kind] || chromeUA())
+  // links steam:// e com.epicgames.launcher:// (ex.: "Instalar" na loja): passam para o programa do PC
+  // e a box avisa que o jogo vai aparecer no início quando acabar de descarregar
+  const external = (u) => {
+    if (!/^(steam|com\.epicgames\.launcher):/i.test(u)) return false
+    shell.openExternal(u)
+    box?.webContents.send("pb:external", u.toLowerCase().startsWith("steam") ? "steam" : "epic")
+    return true
+  }
   wc.setWindowOpenHandler(({ url: u }) => {
-    wc.loadURL(u)
+    if (!external(u)) wc.loadURL(u)
     return { action: "deny" }
+  })
+  wc.on("will-navigate", (e, u) => {
+    if (external(u)) e.preventDefault()
+  })
+  wc.on("will-frame-navigate", (e) => {
+    if (external(e.url)) e.preventDefault()
   })
   wc.on("before-input-event", (e, input) => {
     if (input.type !== "keyDown") return

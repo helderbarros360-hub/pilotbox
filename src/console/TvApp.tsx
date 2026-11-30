@@ -14,7 +14,7 @@ import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, fullAppOpen, onAppUpdate, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -1414,6 +1414,7 @@ export default function TvApp() {
     })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
+    onExternalLauncher((k) => toast(`O ${k === "steam" ? "Steam" : "Epic Games"} do PC está a descarregar o jogo · quando acabar, aparece no início da Pilotbox`, "#4dabff", <Download className="size-[2.2vh]" />))
     onAppUpdate(() => toast("Há uma versão nova da Pilotbox · instala-se sozinha quando fechares a app", "#19e3b1", <Download className="size-[2.2vh]" />))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const isLauncher = (it: Item) => it.id === "steam" || it.id === "epic"
@@ -1469,10 +1470,8 @@ export default function TvApp() {
       return
     }
     touch(it.id)
-    // jogo na nuvem: se estiver instalado no PC, abre a versão do PC; senão a nuvem numa janela da box
+    // jogo na nuvem: corre SEMPRE dentro da box (a versão do PC fica nas opções ☰)
     if (it.kind === "cloud") {
-      const local = pcVersion(it.id)
-      if (local) return playPc(local)
       if (isNativeApp()) {
         sfx.select()
         toast(`A abrir ${it.title} na nuvem… para voltar, mantém o botão do meio 1 segundo`, "#19e3b1", <Cloud className="size-[2.2vh]" />)
@@ -2183,7 +2182,14 @@ export default function TvApp() {
       }
     }
   }
-  const itemOpts = (it: Item) => [it.kind === "game" ? "Jogar" : "Abrir", "Ver na loja", it.kind === "game" ? "Desinstalar" : "Remover do início", ...(isLauncher(it) ? [`Instalar ${it.title} no PC (para descarregar jogos)`] : []), "Cancelar"]
+  const itemOpts = (it: Item) => [
+    it.kind === "game" ? "Jogar" : it.kind === "cloud" ? "Jogar na nuvem (dentro da box)" : "Abrir",
+    "Ver na loja",
+    it.kind === "game" ? "Desinstalar" : "Remover do início",
+    ...(isLauncher(it) ? [`Instalar ${it.title} no PC (para descarregar jogos)`] : []),
+    ...(it.kind === "cloud" && pcVersion(it.id) ? ["Jogar a versão instalada no PC"] : []),
+    "Cancelar",
+  ]
   function navItemMenu(ps: Press[]) {
     const u = ui.current
     const m = u.itemMenu
@@ -2211,6 +2217,7 @@ export default function TvApp() {
     if (!it) return
     if (f === 0) activate(it)
     if (f === 3 && isLauncher(it)) installLauncherOnPc(it)
+    if (f === 3 && it.kind === "cloud" && pcVersion(it.id)) playPc(pcVersion(it.id)!)
     if (f === 1) {
       openStore(0)
       u.st.zone = "detail"

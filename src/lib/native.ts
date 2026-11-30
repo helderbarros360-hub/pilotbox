@@ -15,6 +15,7 @@ type DesktopBridge = {
   onDownload?: (cb: (d: { name: string; p: number }) => void) => void
   onUpdate?: (cb: (version: string) => void) => void
   installUpdate?: () => void
+  onExternal?: (cb: (kind: string) => void) => void
   quit(): void
   onAppClosed(cb: () => void): void
 }
@@ -187,4 +188,9 @@ export function onLauncherDownload(cb: (d: { name: string; p: number }) => void)
 /** a app de computador descarregou uma versão nova (instala-se ao fechar) */
 export function onAppUpdate(cb: (version: string) => void) {
   window.pilotboxNative?.onUpdate?.(cb)
+}
+
+/** a loja (Steam/Epic) dentro da box pediu para instalar/abrir no programa do PC */
+export function onExternalLauncher(cb: (kind: string) => void) {
+  window.pilotboxNative?.onExternal?.(cb)
 }
