@@ -30,8 +30,8 @@ export const STORE: Item[] = [
     bg: "linear-gradient(135deg,#1f8a43,#0d4f25)",
     icon: "⚽",
   },
-  { id: "corrida", title: "Corrida", kind: "game", ready: false, sub: "Brevemente", desc: "Corridas de carrinhos vistos de cima, até 8 jogadores no mesmo ecrã.", players: "1–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ff5d5d,#7a1f2b)", icon: "🏎️" },
-  { id: "tanques", title: "Tanques", kind: "game", ready: false, sub: "Brevemente", desc: "Batalha de tanques em arenas destrutíveis, equipa contra equipa.", players: "2–8 jogadores", size: "—", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
+  { id: "corrida", title: "Corrida", kind: "game", ready: true, sub: "Corridas · 1 a 8 jogadores", desc: "Corridas de carrinhos vistos de cima: 3 voltas, cada um por si. Cuidado com a relva, que trava!", players: "1–8 jogadores", size: "9 KB", bg: "linear-gradient(135deg,#ff5d5d,#7a1f2b)", icon: "🏎️" },
+  { id: "tanques", title: "Tanques", kind: "game", ready: true, sub: "Ação · 2 a 8 jogadores", desc: "Batalha de tanques numa arena com obstáculos, equipa contra equipa. As balas fazem ricochete! A primeira equipa a 10 pontos ganha.", players: "2–8 jogadores", size: "10 KB", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
   { id: "desenhar", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
   {
     id: "fortnite",
@@ -106,7 +106,8 @@ export async function download(id: string, onProgress: (p: number) => void) {
   const started = performance.now()
   let done = false
   const job = (async () => {
-    if (id === "futebol") await import("./football")
+    const { GAMES } = await import("./games/types")
+    if (GAMES[id]) await GAMES[id].load()
     done = true
   })()
   // progresso suave (no mínimo ~1,6 s para se ver a barra)

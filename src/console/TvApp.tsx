@@ -3,7 +3,7 @@ import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
 import { Bluetooth, Cable, Check, Cloud, Download, Gamepad2, Globe, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
 import { BUTTONS, EMPTY_PAD, PhoneLink, TvHost, clearKeys, fixPad, isLocal, type OnlinePlayer, type ToPhone, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
-import type { Football, Snap } from "./football"
+import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
@@ -124,7 +124,7 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
   {
     name: "Jogos",
     icon: <span className="text-[2.6vh]">⚽</span>,
-    rows: [{ id: "minutes", label: "Duração do futebol", kind: "range", min: 1, max: 10, step: 1, unit: " min" }],
+    rows: [{ id: "minutes", label: "Duração dos jogos", kind: "range", min: 1, max: 10, step: 1, unit: " min" }],
   },
   {
     name: "Armazenamento",
@@ -251,6 +251,7 @@ export default function TvApp() {
     // loja
     st: { cat: 0, zone: "grid" as "cats" | "grid" | "detail", f: 0, detail: null as string | null },
     libF: 0,
+    gameId: "futebol",
     // app aberta dentro da box (YouTube, Spotify, Twitch)
     ap: { id: "", f: 0, playing: -1, full: false },
     // YouTube
@@ -276,13 +277,12 @@ export default function TvApp() {
   const imgParts = useRef(new Map<string, string[]>())
   const playersRef = useRef<Player[]>([])
   playersRef.current = players
-  const game = useRef<Football | null>(null)
+  const game = useRef<BoxGame | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   // ---- modo online
   // anfitrião: boxes de amigos ligadas a esta box
   const boxes = useRef(new Map<string, string>())
-  const kicksN = useRef(0)
   const gidRef = useRef(0)
   const lastSync = useRef(0)
   // convidado: ligação à box do amigo
@@ -292,9 +292,9 @@ export default function TvApp() {
     state: "idle" as "idle" | "connecting" | "open" | "error",
     err: "",
     sync: null as SyncMsg | null,
-    game: null as Football | null,
+    game: null as BoxGame | null,
     gid: -1,
-    kicks: 0,
+    snd: 0,
     sig: "",
     pressed: new Map<string, Set<Btn>>(),
     lastSend: 0,
@@ -492,7 +492,9 @@ export default function TvApp() {
       host: me()?.name ?? "Amigo",
       minutes: settings.get().minutes,
       gid: gidRef.current,
-      kicks: kicksN.current,
+      game: ui.current.gameId,
+      snd: game.current?.soundSeq ?? 0,
+      sound: game.current?.lastSound,
       players: playersRef.current.map((p): OnlinePlayer => ({ id: p.id, name: p.name, team: p.team, color: p.color, slot: p.slot, label: p.label })),
       s: (mode === "game" || mode === "end") && game.current ? game.current.snapshot() : undefined,
     }
@@ -513,7 +515,7 @@ export default function TvApp() {
     leaveOnline()
     const on = online.current
     const link = new PhoneLink(code, `box:${me()?.name ?? "Amigo"}`)
-    Object.assign(on, { link, code, state: "connecting", err: "", sync: null, game: null, gid: -1, kicks: 0, sig: "" })
+    Object.assign(on, { link, code, state: "connecting", err: "", sync: null, game: null, gid: -1, snd: 0, sig: "" })
     link.onState = (st) => {
       if (on.link !== link) return
       if (st === "open" && link.via === "relay") return onlineFail("As duas casas não conseguem ligar-se diretamente (a rede de uma delas bloqueia). Tenta noutra rede Wi-Fi.")
@@ -549,31 +551,28 @@ export default function TvApp() {
     on.link?.close()
     Object.assign(on, { link: null, state: "idle", err: "", sync: null, game: null, gid: -1, sig: "" })
   }
-  let footballMod: typeof import("./football") | null = null
+  let creating = false
   async function onSync(m: SyncMsg) {
     const on = online.current
-    const prev = on.sync
     on.sync = m
     on.state = "open"
-    if ((m.mode === "game" || m.mode === "end") && m.s) {
+    if ((m.mode === "game" || m.mode === "end") && m.s !== undefined && GAMES[m.game]) {
       if (!on.game || on.gid !== m.gid) {
-        footballMod ??= await import("./football")
-        on.game = new footballMod.Football(
+        if (creating) return
+        creating = true
+        const mod = await GAMES[m.game].load().finally(() => (creating = false))
+        on.game = mod.create(
           m.players.map((p) => ({ id: p.id, name: p.name, team: p.team, color: p.color })),
           m.minutes,
         )
         on.gid = m.gid
-        on.kicks = m.kicks
+        on.snd = m.snd
       }
-      const before = on.game.phase
-      const scoreBefore = on.game.score.join()
-      on.game.apply(m.s as Snap)
-      if (m.kicks > on.kicks) sfx.kick()
-      on.kicks = m.kicks
-      if (on.game.score.join() !== scoreBefore) sfx.goal()
-      if (before !== "play" && on.game.phase === "play") sfx.whistle()
+      on.game.apply(m.s)
+      // os sons do jogo do anfitrião também tocam aqui
+      if (m.snd > on.snd && m.sound) playSound(m.sound)
+      on.snd = m.snd
     }
-    if (prev?.mode === "game" && m.mode === "end") sfx.whistle()
     const sig = `${m.mode}|${m.host}|${m.players.map((p) => p.id + p.team + p.name).join(",")}`
     if (sig !== on.sig) {
       on.sig = sig
@@ -1082,6 +1081,7 @@ export default function TvApp() {
     if (it.kind === "game") {
       if (have) {
         touch(it.id)
+        if (GAMES[it.id]) ui.current.gameId = it.id
         sfx.select()
         go("lobby")
       } else startDownload(it)
@@ -1861,8 +1861,9 @@ export default function TvApp() {
 
   // ================================================================ jogo
   function navLobby(ps: Press[]) {
+    const teams = (GAMES[ui.current.gameId] ?? GAMES.futebol).teams
     for (const p of ps) {
-      if (p.left || p.right) {
+      if (teams && (p.left || p.right)) {
         sfx.tick()
         setPlayers((l) => l.map((x) => (x.id === p.id ? { ...x, team: p.left ? 0 : 1 } : x)))
       }
@@ -1931,10 +1932,10 @@ export default function TvApp() {
     }
     if (ui.current.busy) return
     ui.current.busy = true
-    const { Football } = await import("./football")
-    ui.current.busy = false
+    const info = GAMES[ui.current.gameId] ?? GAMES.futebol
+    const mod = await info.load().finally(() => (ui.current.busy = false))
     gidRef.current++
-    game.current = new Football(
+    game.current = mod.create(
       list.map((p) => ({ id: p.id, name: p.name, team: p.team, color: p.color })),
       settings.get().minutes,
     )
@@ -1950,24 +1951,15 @@ export default function TvApp() {
     for (const [id, l] of latch.current) if (l.has("a") || l.has("c")) framePads.set(id, { ...(framePads.get(id) ?? EMPTY_PAD), a: true })
     latch.current.clear()
     const ev = g.update(dt, framePads)
-    const vib = settings.get().vibrate
-    if (ev.kick) {
-      kicksN.current++
-      sfx.kick()
-      if (vib) remotes.current.get(ev.kick)?.send({ t: "buzz", ms: 25 })
-    }
-    if (ev.whistle) sfx.whistle()
-    if (ev.goal !== undefined) {
-      sfx.goal()
-      if (vib) for (const p of playersRef.current) if (p.team === ev.goal) remotes.current.get(p.id)?.send({ t: "buzz", ms: 300 })
-    }
-    if (ev.end) {
-      sfx.whistle()
-      setTimeout(() => go("end"), 900)
-    }
+    if (ev.sound) playSound(ev.sound)
+    if (ev.buzz && settings.get().vibrate) for (const b of ev.buzz) remotes.current.get(b.id)?.send({ t: "buzz", ms: b.ms })
+    if (ev.end) setTimeout(() => go("end"), 900)
+  }
+  function playSound(snd: NonNullable<BoxGame["lastSound"]>) {
+    ;({ kick: sfx.kick, goal: sfx.goal, whistle: sfx.whistle, hit: sfx.hit, boom: sfx.boom, shoot: sfx.shoot, lap: sfx.lap })[snd]?.()
   }
 
-  function drawGame(now: number, which?: Football | null) {
+  function drawGame(now: number, which?: BoxGame | null) {
     const g = which ?? game.current
     const c = canvas.current
     if (!g || !c) return
@@ -2203,7 +2195,7 @@ export default function TvApp() {
             </p>
             <div className="rounded-[2vh] bg-white/[.05] p-[3vh]">
               <p className="text-[2.2vh] font-bold">Convidar um amigo</p>
-              <p className="mt-[1vh] text-[1.8vh] text-white/60">Diz-lhe este código. Na box dele, ele abre o Futebol, carrega em △ e escreve-o.</p>
+              <p className="mt-[1vh] text-[1.8vh] text-white/60">Diz-lhe este código. Na box dele, ele abre um jogo, carrega em △ e escreve-o.</p>
               <p className="mt-[2vh] font-logo text-[7vh] tracking-[.18em] text-mint">{host.code}</p>
               <p className="text-[1.6vh] text-white/45">{boxes.current.size ? `Ligado: ${[...boxes.current.values()].join(", ")}` : "Ainda ninguém se ligou"}</p>
             </div>
@@ -3102,6 +3094,54 @@ export default function TvApp() {
     }
   }
 
+  function resultView(g: BoxGame, label: string, foot?: ReactNode) {
+    const r = g.result()
+    return (
+      <div className="grid h-[70vh] place-items-center text-center">
+        <div>
+          <p className="text-[3vh] text-white/60">{label}</p>
+          {r.big && (
+            <p className="my-[2vh] text-[14vh] font-black leading-none">
+              <span style={{ color: TEAM_COLORS[0] }}>{r.big[0]}</span> <span className="text-white/40">–</span> <span style={{ color: TEAM_COLORS[1] }}>{r.big[1]}</span>
+            </p>
+          )}
+          <p className={`text-[4vh] font-extrabold ${r.big ? "" : "my-[2vh]"}`}>{r.title}</p>
+          {r.lines && (
+            <div className="mx-auto mt-[2.4vh] w-[60vh] space-y-[0.8vh]">
+              {r.lines.map((l, i) => (
+                <div key={i} className="flex items-center gap-[1.4vh] rounded-[1.4vh] bg-white/[.07] px-[2vh] py-[1vh] text-left text-[2.1vh]">
+                  <span className="size-[2vh] rounded-full" style={{ background: l.color }} />
+                  <span className="font-bold">{l.name}</span>
+                  <span className="ml-auto tabular-nums text-white/65">{l.value}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {foot}
+        </div>
+      </div>
+    )
+  }
+
+  function playersView(list: { id: string; name: string; color: string; slot: number; label: string }[], mine?: (id: string) => boolean) {
+    return (
+      <div className="grid grid-cols-2 gap-[1.2vh] rounded-[2.4vh] bg-white/[.05] p-[2.4vh] backdrop-blur">
+        {list.length === 0 && <p className="text-[2vh] text-white/50">Ainda ninguém…</p>}
+        {list.map((p) => (
+          <div key={p.id} className={`flex items-center gap-[1.4vh] rounded-[1.4vh] px-[1.4vh] py-[1vh] text-[2.2vh] font-semibold ${mine?.(p.id) ? "bg-white/15 ring-[0.3vh] ring-white/40" : "bg-black/35"}`}>
+            <span className="h-[3vh] w-[5vh] rounded-[0.8vh]" style={{ background: p.color }} />
+            {p.name}
+            {mine?.(p.id) && <span className="text-[1.6vh] text-mint">(daqui)</span>}
+            <span className="ml-auto flex items-center gap-[0.6vh] text-[1.6vh] text-white/45">
+              {p.label.startsWith("Online") && <Globe className="size-[1.8vh]" />}
+              {p.label}
+            </span>
+          </div>
+        ))}
+      </div>
+    )
+  }
+
   function teamsView(list: { id: string; name: string; team: 0 | 1; color: string; slot: number; label: string }[], mine?: (id: string) => boolean) {
     return (
       <div className="grid grid-cols-2 gap-[3vh]">
@@ -3134,11 +3174,17 @@ export default function TvApp() {
   }
 
   if (u.screen === "lobby") {
-    header = <span className="text-[2.8vh] font-extrabold">⚽ Futebol</span>
+    const gi = GAMES[u.gameId] ?? GAMES.futebol
+    header = (
+      <span className="text-[2.8vh] font-extrabold">
+        {gi.icon} {gi.title}
+      </span>
+    )
     content = (
       <>
-        <p className="mb-[3vh] text-[4vh] font-extrabold">Escolham as equipas</p>
-        {teamsView(players)}
+        <p className="mb-[0.6vh] text-[4vh] font-extrabold">{gi.teams ? "Escolham as equipas" : "Jogadores"}</p>
+        <p className="mb-[2.4vh] text-[1.9vh] text-white/55">🎮 {gi.help}</p>
+        {gi.teams ? teamsView(players) : playersView(players)}
         {players.length === 0 && <p className="mt-[3vh] text-[2.2vh] text-amber-200">Ainda não há comandos ligados. Carrega em □ ou lê o código no canto.</p>}
         <div className="mt-[2.4vh] flex items-center gap-[1.4vh] rounded-[1.8vh] bg-white/[.06] px-[2vh] py-[1.4vh] text-[1.9vh]">
           <Globe className="size-[2.6vh] text-[#4dabff]" />
@@ -3165,9 +3211,10 @@ export default function TvApp() {
   if (u.screen === "guest") {
     const on = online.current
     const m = on.sync
+    const ggi = (m && GAMES[m.game]) || GAMES.futebol
     header = (
       <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
-        <Globe className="size-[3.2vh] text-[#4dabff]" /> Futebol online
+        <Globe className="size-[3.2vh] text-[#4dabff]" /> {m ? `${ggi.title} online` : "Jogar online"}
       </span>
     )
     if (m && (m.mode === "game" || m.mode === "end") && on.game && m.mode === "game") {
@@ -3200,22 +3247,14 @@ export default function TvApp() {
           </div>
         </div>
       ) : m.mode === "end" && on.game ? (
-        <div className="grid h-[60vh] place-items-center text-center">
-          <div>
-            <p className="text-[3vh] text-white/60">Fim do jogo</p>
-            <p className="my-[2vh] text-[14vh] font-black leading-none">
-              <span style={{ color: TEAM_COLORS[0] }}>{on.game.score[0]}</span> <span className="text-white/40">–</span> <span style={{ color: TEAM_COLORS[1] }}>{on.game.score[1]}</span>
-            </p>
-            <p className="text-[2.2vh] text-white/60">À espera que {m.host} comece outro jogo…</p>
-          </div>
-        </div>
+        resultView(on.game, "Fim do jogo", <p className="mt-[2vh] text-[2.2vh] text-white/60">À espera que {m.host} comece outro jogo…</p>)
       ) : (
         <>
-          <p className="mb-[1vh] text-[4vh] font-extrabold">{m.mode === "lobby" ? "Escolham as equipas" : `${m.host} está no menu`}</p>
+          <p className="mb-[1vh] text-[4vh] font-extrabold">{m.mode === "lobby" ? (ggi.teams ? "Escolham as equipas" : "Jogadores") : `${m.host} está no menu`}</p>
           <p className="mb-[2.4vh] text-[2vh] text-white/60">
-            {m.mode === "lobby" ? `Estás na box de ${m.host}. Muda de equipa com ← →. Quem carregar em ✕ começa o jogo.` : `Espera que ${m.host} abra o Futebol.`}
+            {m.mode === "lobby" ? `Estás na box de ${m.host}. ${ggi.teams ? "Muda de equipa com ← →. " : ""}Quem carregar em ✕ começa o jogo. 🎮 ${ggi.help}` : `Espera que ${m.host} abra um jogo.`}
           </p>
-          {teamsView(m.players, mine)}
+          {ggi.teams ? teamsView(m.players, mine) : playersView(m.players, mine)}
           {players.length === 0 && <p className="mt-[2vh] text-[2vh] text-amber-200">Liga um comando a esta box (ou um telemóvel) para jogar.</p>}
         </>
       )
@@ -3224,18 +3263,13 @@ export default function TvApp() {
 
   if (u.screen === "end") {
     const g = game.current
-    header = <span className="text-[2.8vh] font-extrabold">⚽ Futebol</span>
-    content = g && (
-      <div className="grid h-[70vh] place-items-center text-center">
-        <div>
-          <p className="text-[3vh] text-white/60">Fim do jogo</p>
-          <p className="my-[2vh] text-[14vh] font-black leading-none">
-            <span style={{ color: TEAM_COLORS[0] }}>{g.score[0]}</span> <span className="text-white/40">–</span> <span style={{ color: TEAM_COLORS[1] }}>{g.score[1]}</span>
-          </p>
-          <p className="text-[4vh] font-extrabold">{g.score[0] === g.score[1] ? "Empate!" : `Ganharam os ${TEAM_NAMES[g.score[0] > g.score[1] ? 0 : 1]}! 🏆`}</p>
-        </div>
-      </div>
+    const gi = GAMES[u.gameId] ?? GAMES.futebol
+    header = (
+      <span className="text-[2.8vh] font-extrabold">
+        {gi.icon} {gi.title}
+      </span>
     )
+    content = g && resultView(g, "Fim do jogo")
     hints = [
       ["a", "Jogar outra vez"],
       ["b", "Menu"],

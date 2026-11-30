@@ -57,7 +57,7 @@ export type ToPhone =
   | { t: "cfg"; vibrate: boolean; deadzone: number }
   | { t: "imgok" }
   // modo online: o anfitrião envia o estado (lobby, jogo, fim) à box do amigo
-  | { t: "sync"; mode: "lobby" | "game" | "end" | "menu"; host: string; minutes: number; gid: number; kicks: number; players: OnlinePlayer[]; s?: import("./football").Snap }
+  | { t: "sync"; mode: "lobby" | "game" | "end" | "menu"; host: string; minutes: number; gid: number; game: string; snd: number; sound?: "kick" | "goal" | "whistle" | "hit" | "boom" | "shoot" | "lap"; players: OnlinePlayer[]; s?: unknown }
   | { t: "imgfail"; why: string }
 
 export const ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

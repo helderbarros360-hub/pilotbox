@@ -55,6 +55,10 @@ export const sfx = {
   no: () => tone(180, 160, "sawtooth", 0.06),
   join: () => (tone(440, 80, "triangle", 0.1), setTimeout(() => tone(880, 120, "triangle", 0.1), 70)),
   kick: () => (noise(60, 0.25), tone(140, 80, "sine", 0.25, -60)),
+  shoot: () => (noise(90, 0.18), tone(320, 90, "square", 0.06, -200)),
+  hit: () => (noise(70, 0.22), tone(200, 60, "sawtooth", 0.08, -80)),
+  boom: () => (noise(500, 0.32), tone(90, 420, "sine", 0.3, -50)),
+  lap: () => [660, 880].forEach((f, i) => setTimeout(() => tone(f, 120, "triangle", 0.1), i * 110)),
   whistle: () => (tone(2200, 260, "sine", 0.08), setTimeout(() => tone(2300, 380, "sine", 0.08), 300)),
   goal: () => {
     noise(900, 0.18)

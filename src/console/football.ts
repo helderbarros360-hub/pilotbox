@@ -1,5 +1,6 @@
 // Futebol visto de cima, 1 a 4 jogadores por equipa. Tudo corre na TV (ela é o "árbitro").
 import type { Pad } from "./net"
+import type { BoxGame, GameEvents, GamePlayer } from "./games/types"
 
 export type FPlayer = { id: string; name: string; team: 0 | 1; color: string }
 type Body = { x: number; y: number; vx: number; vy: number; r: number }
@@ -399,3 +400,39 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.arcTo(x, y, x + w, y, r)
   ctx.closePath()
 }
+
+/** o Futebol no formato comum dos jogos da Pilotbox */
+export function create(list: GamePlayer[], minutes: number): BoxGame {
+  const g = new Football(list, minutes)
+  const w: BoxGame = {
+    soundSeq: 0,
+    update(dt, pads) {
+      const ev = g.update(dt, pads)
+      const out: GameEvents = {}
+      if (ev.kick) {
+        out.sound = "kick"
+        out.buzz = [{ id: ev.kick, ms: 25 }]
+      }
+      if (ev.whistle) out.sound = "whistle"
+      if (ev.goal !== undefined) {
+        out.sound = "goal"
+        out.buzz = g.players.filter((p) => p.team === ev.goal).map((p) => ({ id: p.id, ms: 300 }))
+      }
+      if (ev.end) {
+        out.end = true
+        out.sound = "whistle"
+      }
+      if (out.sound) {
+        w.soundSeq++
+        w.lastSound = out.sound
+      }
+      return out
+    },
+    draw: (ctx, cw, ch, t) => g.draw(ctx, cw, ch, t),
+    snapshot: () => g.snapshot(),
+    apply: (s) => g.apply(s as Snap),
+    result: () => ({ title: g.score[0] === g.score[1] ? "Empate!" : `Ganharam os ${TEAM_NAMES_F[g.score[0] > g.score[1] ? 0 : 1]}! 🏆`, big: [...g.score] as [number, number] }),
+  }
+  return w
+}
+const TEAM_NAMES_F = ["Verdes", "Laranjas"]
