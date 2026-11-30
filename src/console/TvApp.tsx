@@ -1396,6 +1396,10 @@ export default function TvApp() {
       sfx.no()
       return toast(`${it.title} só funciona na Pilotbox para computador (Windows)`, "#ffb84d")
     }
+    if (!window.pilotboxNative?.installLauncher) {
+      sfx.no()
+      return toast("Atualiza a app da Pilotbox para usar isto: descarrega outra vez em pilotbox.pages.dev e instala por cima", "#ffb84d", <Download className="size-[2.2vh]" />)
+    }
     if (!library.get().includes(it.id)) addToLibrary(it.id)
     touch(it.id)
     const has = (await getLaunchers())[it.id]
