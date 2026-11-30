@@ -145,7 +145,7 @@ async function epicFree() {
 // ---------------------------------------------------------------- jogos que dá para jogar no GeForce NOW (lista pública da NVIDIA)
 async function gfnGames() {
   const cache = caches.default
-  const key = new Request("https://pilotbox.cache/gfn-games-v1")
+  const key = new Request("https://pilotbox.cache/gfn-games-v2")
   const hit = await cache.match(key)
   if (hit) return hit
   let items = []
@@ -155,7 +155,7 @@ async function gfnGames() {
     for (const g of d) {
       if (g.status !== "AVAILABLE") continue
       const steam = Number(/app\/(\d+)/.exec(g.steamUrl || "")?.[1]) || undefined
-      items.push({ id: g.id, title: String(g.title).replace(/[®™]/g, "").trim(), store: g.store, steam, free: (g.genres || []).includes("Free To Play"), genre: (g.genres || []).find((x) => x !== "Free To Play") || "" })
+      items.push({ id: g.id, title: String(g.title).replace(/[®™]/g, "").trim(), store: g.store, steam, free: (g.genres || []).includes("Free To Play"), genre: (g.genres || []).find((x) => x !== "Free To Play") || "", genres: (g.genres || []).filter((x) => x !== "Free To Play") })
     }
   } catch {
     items = []
@@ -168,20 +168,29 @@ async function gfnGames() {
 // ---------------------------------------------------------------- jogos grátis mais jogados do Steam
 async function steamFree() {
   const cache = caches.default
-  const key = new Request("https://pilotbox.cache/steam-free-v1")
+  const key = new Request("https://pilotbox.cache/steam-free-v2")
   const hit = await cache.match(key)
   if (hit) return hit
   const items = []
-  try {
-    for (const start of [0, 100]) {
-      const r = await fetch(`https://store.steampowered.com/search/results/?tags=113&category1=998&filter=topsellers&json=1&count=100&start=${start}&cc=PT&l=portuguese`)
-      const d = await r.json()
-      for (const it of d.items || []) {
-        const appid = Number(/apps\/(\d+)\//.exec(it.logo || "")?.[1])
-        if (!appid || items.some((x) => x.appid === appid)) continue
-        items.push({ appid, title: String(it.name).replace(/[®™]/g, "").trim(), cover: String(it.logo || "").replace(/capsule_sm_120\.jpg.*$/, "header.jpg") })
+  const add = (d, genre) => {
+    for (const it of d.items || []) {
+      const appid = Number(/apps\/(\d+)\//.exec(it.logo || "")?.[1])
+      if (!appid) continue
+      const prev = items.find((x) => x.appid === appid)
+      if (prev) {
+        if (genre && !prev.genre) prev.genre = genre
+        continue
       }
+      items.push({ appid, title: String(it.name).replace(/[®™]/g, "").trim(), cover: String(it.logo || "").replace(/capsule_sm_120\.jpg.*$/, "header.jpg"), genre })
     }
+  }
+  const q = (extra) => fetch(`https://store.steampowered.com/search/results/?category1=998&filter=topsellers&json=1&cc=PT&l=portuguese&${extra}`).then((r) => r.json())
+  try {
+    // por categoria (a primeira que bate fica): tiros, desporto, corridas, estratégia, aventura/RPG, festa, ação
+    const GEN = [["tiros", 1774], ["desporto", 701], ["corridas", 699], ["estrategia", 9], ["aventura", 122], ["festa", 597], ["acao", 19]]
+    const res = await Promise.all(GEN.map(([, tag]) => q(`tags=113,${tag}&count=60`).catch(() => ({}))))
+    GEN.forEach(([g], i) => add(res[i], g))
+    for (const start of [0, 100]) add(await q(`tags=113&count=100&start=${start}`).catch(() => ({})), undefined)
   } catch {}
   const res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=43200" } })
   if (items.length) await cache.put(key, res.clone())

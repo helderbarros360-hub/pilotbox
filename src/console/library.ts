@@ -1,6 +1,30 @@
 // Loja e biblioteca da consola
 import { createStore } from "@/lib/mini-store"
 
+export type Genre = "acao" | "tiros" | "desporto" | "corridas" | "festa" | "estrategia" | "aventura"
+export const GENRES: [Genre, string][] = [
+  ["acao", "Ação"],
+  ["tiros", "Tiros"],
+  ["desporto", "Desporto"],
+  ["corridas", "Corridas"],
+  ["festa", "Festa"],
+  ["estrategia", "Estratégia"],
+  ["aventura", "Aventura e RPG"],
+]
+/** categorias em inglês (NVIDIA, Steam) → categoria da Pilotbox */
+export function genreOf(tags: string[]): Genre | undefined {
+  const t = tags.map((x) => x.toLowerCase())
+  const has = (...k: string[]) => k.some((x) => t.some((y) => y.includes(x)))
+  if (has("shooter", "fps")) return "tiros"
+  if (has("sport", "football", "soccer")) return "desporto"
+  if (has("racing", "driving")) return "corridas"
+  if (has("strategy", "moba", "card")) return "estrategia"
+  if (has("rpg", "role", "adventure", "massively", "mmo")) return "aventura"
+  if (has("casual", "party", "family", "arcade", "puzzle", "platform")) return "festa"
+  if (has("action", "fighting")) return "acao"
+  return undefined
+}
+
 export type Item = {
   id: string
   title: string
@@ -21,6 +45,7 @@ export type Item = {
   epicApp?: string // nome interno do jogo na Epic (para saber se está instalado)
   tags?: string
   cover?: string // capa oficial do jogo
+  genre?: Genre // categoria na Pilotbox Store
   pc?: { src: "steam" | "epic"; appid?: number; app?: string; owned?: boolean; slug?: string } // jogo de PC (descarrega para este computador)
 }
 
@@ -32,7 +57,7 @@ export const steamCover = (appid: number) => `https://cdn.cloudflare.steamstatic
 
 export const STORE: Item[] = [
   {
-    id: "futebol",
+    id: "futebol", genre: "desporto",
     title: "Futebol",
     kind: "game",
     ready: true,
@@ -43,11 +68,11 @@ export const STORE: Item[] = [
     bg: "linear-gradient(135deg,#1f8a43,#0d4f25)",
     icon: "⚽",
   },
-  { id: "corrida", title: "Corrida", kind: "game", ready: true, sub: "Corridas · 1 a 8 jogadores", desc: "Corridas de carrinhos vistos de cima: 3 voltas, cada um por si. Cuidado com a relva, que trava!", players: "1–8 jogadores", size: "9 KB", bg: "linear-gradient(135deg,#ff5d5d,#7a1f2b)", icon: "🏎️" },
-  { id: "tanques", title: "Tanques", kind: "game", ready: true, sub: "Ação · 2 a 8 jogadores", desc: "Batalha de tanques numa arena com obstáculos, equipa contra equipa. As balas fazem ricochete! A primeira equipa a 10 pontos ganha.", players: "2–8 jogadores", size: "10 KB", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
-  { id: "desenhar", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
+  { id: "corrida", genre: "corridas", title: "Corrida", kind: "game", ready: true, sub: "Corridas · 1 a 8 jogadores", desc: "Corridas de carrinhos vistos de cima: 3 voltas, cada um por si. Cuidado com a relva, que trava!", players: "1–8 jogadores", size: "9 KB", bg: "linear-gradient(135deg,#ff5d5d,#7a1f2b)", icon: "🏎️" },
+  { id: "tanques", genre: "acao", title: "Tanques", kind: "game", ready: true, sub: "Ação · 2 a 8 jogadores", desc: "Batalha de tanques numa arena com obstáculos, equipa contra equipa. As balas fazem ricochete! A primeira equipa a 10 pontos ganha.", players: "2–8 jogadores", size: "10 KB", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
+  { id: "desenhar", genre: "festa", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
   {
-    id: "fortnite", logo: siteLogo("fortnite.com"), epicSlug: "fortnite", epicApp: "Fortnite",
+    id: "fortnite", genre: "tiros", logo: siteLogo("fortnite.com"), epicSlug: "fortnite", epicApp: "Fortnite",
     title: "Fortnite",
     kind: "cloud",
     ready: true,
@@ -61,7 +86,7 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   {
-    id: "rocketleague", cover: steamCover(252950), logo: siteLogo("rocketleague.com"), epicSlug: "rocket-league", epicApp: "Sugar",
+    id: "rocketleague", genre: "desporto", cover: steamCover(252950), logo: siteLogo("rocketleague.com"), epicSlug: "rocket-league", epicApp: "Sugar",
     title: "Rocket League",
     kind: "cloud",
     ready: true,
@@ -185,7 +210,7 @@ export async function download(id: string, onProgress: (p: number) => void) {
 }
 
 // ---- jogos do GeForce NOW (vêm da lista oficial da NVIDIA; guardados para abrir mais depressa)
-export type GfnGame = { id: number; title: string; store: string; steam?: number; free: boolean; genre: string }
+export type GfnGame = { id: number; title: string; store: string; steam?: number; free: boolean; genre: string; genres?: string[] }
 const GFN_KEY = "playbox:gfn"
 export function gfnItem(g: GfnGame): Item {
   const hue = [...g.title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
@@ -194,7 +219,7 @@ export function gfnItem(g: GfnGame): Item {
     title: g.title,
     kind: "cloud",
     ready: true,
-    sub: `Na nuvem · ${g.free ? "Grátis" : "Precisas de o ter"} · ${g.store}`,
+    sub: g.free ? "Grátis" : "Precisas de ter o jogo",
     desc: `${g.title} a correr na nuvem, dentro da Pilotbox, sem instalar nada.${g.free ? " É grátis." : ` Tens de ter o jogo na tua conta ${g.store}.`} Da primeira vez entras na conta NVIDIA (grátis) e ligas a conta ${g.store}; depois fica guardado neste aparelho.`,
     players: g.genre || "Online",
     size: "Nuvem",
@@ -204,6 +229,7 @@ export function gfnItem(g: GfnGame): Item {
     needsPad: true,
     cover: g.steam ? steamCover(g.steam) : undefined,
     tags: "gfn",
+    genre: genreOf(g.genres ?? [g.genre]),
   }
 }
 function loadGfn(): Item[] {
@@ -234,23 +260,24 @@ export async function refreshGfn() {
 // ---- jogos de PC (Steam + Epic) juntos numa só lista da Pilotbox Store
 export const pcItems = createStore<Item[]>([])
 const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "")
-export function pcItem(src: "steam" | "epic", o: { title: string; cover?: string; appid?: number; app?: string; owned?: boolean; slug?: string; free?: boolean }): Item {
+export function pcItem(src: "steam" | "epic", o: { title: string; cover?: string; appid?: number; app?: string; owned?: boolean; slug?: string; free?: boolean; genre?: Genre }): Item {
   const hue = [...o.title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
   return {
     id: src === "steam" ? `pcs-${o.appid}` : `pce-${o.app ?? norm(o.title)}`,
     title: o.title,
     kind: "pc",
     ready: true,
-    sub: o.owned ? "Na tua conta · Jogo de PC" : o.free ? "Grátis · Jogo de PC" : "Jogo de PC",
+    sub: o.owned ? "Na tua conta" : "Grátis",
     desc: o.owned
       ? "Já é teu. Descarrega para este PC e joga a partir da Pilotbox, com o comando."
       : "Grátis. Descarrega para este PC e joga a partir da Pilotbox, com o comando. Quando acabar de descarregar, aparece no início.",
-    players: "PC",
-    size: "PC",
+    players: "Online",
+    size: "—",
     bg: `linear-gradient(135deg,hsl(${hue} 65% 40%),hsl(${(hue + 40) % 360} 60% 14%))`,
     icon: "🎮",
     cover: o.cover,
     needsPad: false,
+    genre: o.genre,
     pc: { src, appid: o.appid, app: o.app, owned: o.owned, slug: o.slug },
   }
 }
@@ -260,7 +287,8 @@ export function mergePc(lists: Item[][]) {
   for (const it of lists.flat()) {
     const k = norm(it.title)
     const prev = out.get(k)
-    if (!prev || (!prev.pc?.owned && it.pc?.owned)) out.set(k, it)
+    if (!prev || (!prev.pc?.owned && it.pc?.owned)) out.set(k, { ...it, genre: it.genre ?? prev?.genre, cover: it.cover ?? prev?.cover })
+    else if (!prev.genre && it.genre) out.set(k, { ...prev, genre: it.genre })
   }
   return [...out.values()].sort((a, b) => Number(!!b.pc?.owned) - Number(!!a.pc?.owned) || a.title.localeCompare(b.title))
 }

@@ -7,7 +7,7 @@ import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
-import { STORE, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
+import { GENRES, type Genre, STORE, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
 import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
@@ -75,19 +75,38 @@ function parseSize(s: string) {
 }
 
 // loja
-const STORE_CATS = ["Destaques", "Jogos", "Jogos de PC", "Na nuvem", "Apps"] as const
-// os jogos de PC (Steam) ficam escondidos até a loja do PC estar pronta
+const STORE_CATS = ["Destaques", ...GENRES.map(([, n]) => n), "Os teus jogos", "Apps"]
+// os jogos de PC (Steam) do catálogo fixo ficam escondidos (agora vêm da lista dinâmica)
 const SHOWN = STORE.filter((x) => x.kind !== "pc")
-const storeList = (cat: number) =>
-  cat === 0
-    ? [...SHOWN].sort((a, b) => Number(b.ready) - Number(a.ready))
-    : cat === 1
-      ? SHOWN.filter((x) => x.kind === "game")
-      : cat === 2
-        ? pcItems.get()
-        : cat === 3
-          ? [...SHOWN.filter((x) => x.kind === "cloud"), ...gfnItems.get()]
-          : SHOWN.filter((x) => x.kind === "app")
+const normT = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "")
+const isAppItem = (x: Item) => x.kind === "app" || x.id === "gfn"
+/** todos os jogos (da box, na nuvem e de PC), sem repetidos: no PC fica a versão para descarregar */
+function allGames(): Item[] {
+  const desk = nativePlatform() === "desktop"
+  const order = desk ? [pcItems.get(), SHOWN.filter((x) => !isAppItem(x)), gfnItems.get()] : [SHOWN.filter((x) => !isAppItem(x)), gfnItems.get()]
+  const out = new Map<string, Item>()
+  for (const it of order.flat()) {
+    const k = normT(it.title)
+    if (!out.has(k)) out.set(k, it)
+    else if (!out.get(k)!.genre && it.genre) out.set(k, { ...out.get(k)!, genre: it.genre })
+  }
+  return [...out.values()]
+}
+const storeList = (cat: number): Item[] => {
+  const games = allGames()
+  if (cat === 0) {
+    const box = games.filter((x) => x.kind === "game")
+    const star = games.filter((x) => x.kind !== "game" && (x.pc?.owned || /^(fortnite|rocket league)$/i.test(x.title)))
+    const top = games.filter((x) => x.kind !== "game" && x.cover && !star.includes(x)).slice(0, 16)
+    return [...box.sort((a, b) => Number(b.ready) - Number(a.ready)), ...star, ...top]
+  }
+  if (cat <= GENRES.length) return games.filter((x) => x.genre === GENRES[cat - 1][0])
+  if (cat === GENRES.length + 1) {
+    const lib = new Set(library.get())
+    return games.filter((x) => x.pc?.owned || lib.has(x.id))
+  }
+  return SHOWN.filter(isAppItem)
+}
 
 // definições
 type Row =
@@ -1386,7 +1405,7 @@ export default function TvApp() {
   function activateTile(t: Tile | undefined) {
     if (!t) return
     if (t.kind === "store") return openStore(0)
-    if (t.kind === "apps") return openStore(4)
+    if (t.kind === "apps") return openStore(STORE_CATS.length - 1)
     if (t.kind === "library") {
       ui.current.libF = 0
       ui.current.back = "home"
@@ -1553,7 +1572,7 @@ export default function TvApp() {
   }
 
   // ================================================================ Jogos de PC (Steam + Epic juntos)
-  const [pcSrc, setPcSrc] = useState<{ steam: { appid: number; title: string; cover: string }[]; weekly: { title: string; slug: string; cover: string; now: boolean }[] }>({ steam: [], weekly: [] })
+  const [pcSrc, setPcSrc] = useState<{ steam: { appid: number; title: string; cover: string; genre?: Genre }[]; weekly: { title: string; slug: string; cover: string; now: boolean }[] }>({ steam: [], weekly: [] })
   useEffect(() => {
     fetch("/api/steam/free")
       .then((r) => r.json())
@@ -1576,7 +1595,7 @@ export default function TvApp() {
     const weekly = pcSrc.weekly.map((w) => pcItem("epic", { title: w.title, cover: w.cover, slug: w.slug, free: true }))
     // jogos grátis da Epic (lista do GeForce NOW): para os teres, "obténs" na loja da Epic
     const epicF2P = gfnList.filter((x) => x.sub.includes("Grátis") && x.sub.endsWith("Epic")).map((x) => pcItem("epic", { title: x.title, cover: x.cover, free: true }))
-    const steam = pcSrc.steam.map((g) => pcItem("steam", { title: g.title, cover: g.cover, appid: g.appid, free: true }))
+    const steam = pcSrc.steam.map((g) => pcItem("steam", { title: g.title, cover: g.cover, appid: g.appid, free: true, genre: g.genre }))
     const steamMine = pcGames.filter((g) => g.source === "steam" && g.appid).map((g) => pcItem("steam", { title: g.title, cover: g.image, appid: g.appid, owned: true }))
     pcItems.set(mergePc([owned, steamMine, weekly, steam, epicF2P]))
   }, [epic.games, pcSrc, gfnList, pcGames])
@@ -3338,27 +3357,30 @@ export default function TvApp() {
     const st = u.st
     const list = storeList(st.cat)
     header = (
-      <div className="flex items-center gap-[2vh]">
-        <span className="flex items-center gap-[1.2vh] whitespace-nowrap text-[2.8vh] font-extrabold">
+      <div className="flex min-w-0 items-center gap-[2vh]">
+        <span className="flex shrink-0 items-center gap-[1.2vh] whitespace-nowrap text-[2.8vh] font-extrabold">
           <span className="grid size-[5vh] place-items-center rounded-[1.2vh] bg-gradient-to-br from-mint to-[#0c6d8f]">
             <ShoppingBag className="size-[3vh]" />
           </span>
           Pilotbox Store
         </span>
+        <div className="flex min-w-0 max-w-[62vw] items-center gap-[0.6vh] overflow-x-auto [scrollbar-width:none]">
         {st.zone !== "detail" &&
           STORE_CATS.map((c, i) => (
             <button
               key={c}
+              ref={st.cat === i ? (el) => el?.scrollIntoView({ inline: "nearest", block: "nearest" }) : undefined}
               onClick={() => {
                 st.cat = i
                 st.f = 0
                 bump()
               }}
-              className={`whitespace-nowrap rounded-full px-[2vh] py-[0.7vh] text-[2.1vh] font-bold ${st.cat === i ? (st.zone === "cats" ? "bg-white text-black" : "bg-white/15") : "text-white/55"}`}
+              className={`shrink-0 whitespace-nowrap rounded-full px-[1.8vh] py-[0.7vh] text-[2vh] font-bold ${st.cat === i ? (st.zone === "cats" ? "bg-white text-black" : "bg-white/15") : "text-white/55"}`}
             >
               {c}
             </button>
           ))}
+        </div>
       </div>
     )
     if (st.zone === "detail" && st.detail) {
@@ -3376,7 +3398,7 @@ export default function TvApp() {
                 <Users className="mr-[0.6vh] inline size-[2vh]" />
                 {it.players}
               </span>
-              <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">{it.kind === "game" ? `Tamanho: ${it.size}` : it.kind === "cloud" ? "Corre na nuvem" : it.kind === "pc" ? "Descarrega para este PC" : "Aplicação web"}</span>
+              <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">{it.kind === "game" ? `Tamanho: ${it.size}` : it.kind === "cloud" ? "Joga sem instalar" : it.kind === "pc" ? "Descarrega e joga" : "Aplicação"}</span>
               <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">Grátis</span>
               {it.needsPad && (
                 <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">
@@ -3427,7 +3449,8 @@ export default function TvApp() {
                 <span className={`relative block aspect-[16/10] overflow-hidden rounded-[2vh] ${on ? "ring-[0.5vh] ring-white" : ""}`}>
                   <ItemArt it={it} />
                   <span className="absolute left-[1.2vh] top-[1.2vh] flex gap-[0.6vh]">
-                    {it.kind !== "game" && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">{it.kind === "cloud" ? "☁ Nuvem" : it.kind === "pc" ? (pcState(it).installed ? "✓ Instalado" : it.pc?.owned ? "Teu" : "PC") : "App"}</span>}
+                    {isAppItem(it) && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">App</span>}
+                    {it.pc && (pcState(it).installed || it.pc.owned) && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">{pcState(it).installed ? "✓ Instalado" : "Teu"}</span>}
                     {have && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">✓ {it.kind === "game" ? "Instalado" : "Adicionado"}</span>}
                     {!it.ready && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">Brevemente</span>}
                   </span>
