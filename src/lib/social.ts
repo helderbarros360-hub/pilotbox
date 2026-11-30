@@ -327,3 +327,9 @@ if (typeof window !== "undefined") {
 
 // testes automáticos: deixa mexer nas listas sem servidor
 if (typeof location !== "undefined" && location.search.includes("pbtest")) (window as unknown as { __pbSocial: unknown }).__pbSocial = { friends, invites, messages, myAccount, socialState, listeners: () => listeners }
+
+/** ligação atual (para a conversa de voz) */
+export function conn() {
+  const me = myAccount.get()
+  return fb && me ? { ...fb, me } : null
+}

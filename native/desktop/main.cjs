@@ -549,7 +549,13 @@ app.whenReady().then(() => {
   epic.setup({ getBox: () => box, openView: (u, k, onClosed) => openApp(u, k, onClosed), closeView: () => closeApp() })
   // só as permissões de que a box precisa (ecrã inteiro, manter o ecrã ligado)
   const allow = ["fullscreen", "screen-wake-lock", "clipboard-sanitized-write"]
-  for (const s of [session.defaultSession, session.fromPartition("persist:apps")]) s.setPermissionRequestHandler((_wc, perm, cb) => cb(allow.includes(perm)))
+  session.fromPartition("persist:apps").setPermissionRequestHandler((_wc, perm, cb) => cb(allow.includes(perm)))
+  // a box pode usar o microfone (conversa de voz com amigos)
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => {
+    if (perm === "media") return cb(wc === box?.webContents && (details.mediaTypes ?? []).every((t) => t === "audio"))
+    cb(allow.includes(perm))
+  })
+  session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === "media" ? wc === box?.webContents : allow.includes(perm))
   createBox()
 })
 app.on("window-all-closed", () => app.quit())

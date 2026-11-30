@@ -89,6 +89,17 @@ service cloud.firestore {
       }
     }
 
+    // conversas de voz (party): o código é o segredo, como as boxes; o som vai direto entre as boxes
+    match /parties/{code} {
+      allow get: if signedIn();
+      allow create, update: if signedIn() && code.matches('^[A-Z0-9]{5}$')
+        && request.resource.data.keys().hasOnly(['host', 'members', 'at'])
+        && request.resource.data.members.size() <= 6;
+      match /sig/{id} {
+        allow read, write: if signedIn() && id.matches('^[a-z0-9]{6,16}_[a-z0-9]{6,16}$');
+      }
+    }
+
     // relatório de erros da box (só escrever; ninguém lê pela app)
     match /logs/{id} {
       allow create: if request.resource.data.keys().hasOnly(['kind', 'msg', 'extra', 'screen', 'build', 'app', 'platform', 'at'])

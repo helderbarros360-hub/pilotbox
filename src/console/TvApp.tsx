@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
-import { Bell, Bluetooth, Camera, Lock, Trophy as TrophyIcon, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { Bell, Bluetooth, Camera, Lock, Mic, MicOff, Trophy as TrophyIcon, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
 import { BUTTONS, EMPTY_PAD, PhoneLink, TvHost, clearKeys, fixPad, isLocal, type OnlinePlayer, type ToPhone, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
 import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
@@ -14,6 +14,7 @@ import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import * as account from "@/lib/account"
+import { joinParty, leaveParty, setMuted, voice } from "@/lib/voice"
 import { BUILD, report, setAppVersion, watchErrors } from "@/lib/report"
 import { TIER_COLOR, TROPHIES, mergeTrophies, track, trophiesOf, trophyData } from "./trophies"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
@@ -28,7 +29,7 @@ const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: 
 const kbRows = (p: KbPurpose) => (p === "email" || p === "password" ? KB_ROWS.map((r) => r.replace("ç", "@")) : KB_ROWS)
 const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
-type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "captures" | "trophies" | "chat" | "notifs" | "profile" | "lobby" | "game" | "end"
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "captures" | "trophies" | "chat" | "notifs" | "profile" | "voice" | "lobby" | "game" | "end"
 type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite" | "menu" | "playing"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
@@ -101,7 +102,7 @@ const storeList = (cat: number): Item[] => {
   const games = allGames()
   if (cat === 0) {
     const box = games.filter((x) => x.kind === "game")
-    const star = games.filter((x) => x.kind !== "game" && (x.pc?.owned || /^(fortnite|rocket league)$/i.test(x.title)))
+    const star = games.filter((x) => x.kind !== "game" && (x.pc?.owned || /^(fortnite|rocket league|goals)$/i.test(x.title)))
     const top = games.filter((x) => x.kind !== "game" && x.cover && !star.includes(x)).slice(0, 16)
     return [...box.sort((a, b) => Number(b.ready) - Number(a.ready)), ...star, ...top]
   }
@@ -211,6 +212,7 @@ const QUICK = [
   { id: "friends", label: "Amigos", icon: <Users /> },
   { id: "captures", label: "Capturas", icon: <Camera /> },
   { id: "trophies", label: "Troféus", icon: <TrophyIcon /> },
+  { id: "voice", label: "Voz", icon: <Mic /> },
   { id: "users", label: "Utilizador", icon: <UserPlus /> },
   { id: "settings", label: "Definições", icon: <Settings2 /> },
   { id: "off", label: "Desligar", icon: <Power /> },
@@ -394,6 +396,7 @@ export default function TvApp() {
     chat: { with: "", f: 0 },
     nf: { f: 0 },
     pf: { f: 0 },
+    vc: { f: 0 },
     fmenu: { id: "", f: 0 },
     invite: null as social.Invite | null,
     inviteF: 0,
@@ -878,6 +881,7 @@ export default function TvApp() {
     return [
       ...(canJoin ? [{ id: "join", label: `Juntar-me ao jogo de ${f!.name}` }] : []),
       { id: "chat", label: "Mensagens" },
+      { id: "voice", label: "Conversa de voz" },
       { id: "invite", label: "Convidar para a minha box" },
       { id: "remove", label: "Remover amigo" },
       { id: "cancel", label: "Cancelar" },
@@ -907,6 +911,7 @@ export default function TvApp() {
     bump()
     if (!f || !id || id === "cancel") return
     if (id === "chat") return openChat(f.id)
+    if (id === "voice") return voiceInvite(f.id, f.name)
     if (id === "join" && f.presence?.box) {
       sfx.select()
       return joinOnline(f.presence.box)
@@ -929,6 +934,7 @@ export default function TvApp() {
     social.clearInvite(i.from)
     ui.current.overlay = null
     sfx.select()
+    if (i.game === "voice") return void voiceJoin(i.code)
     joinOnline(i.code)
   }
   function navInvite(ps: Press[]) {
@@ -1420,6 +1426,7 @@ export default function TvApp() {
         else if (u.screen === "chat") navChat(presses)
         else if (u.screen === "notifs") navNotifs(presses)
         else if (u.screen === "profile") navProfile(presses)
+        else if (u.screen === "voice") navVoice(presses)
         else if (u.overlay === "online") navOnlineMenu(presses)
         else if (u.screen === "lobby") navLobby(presses)
         else if (u.screen === "end") navEnd(presses)
@@ -1984,7 +1991,9 @@ export default function TvApp() {
     const weekly = pcSrc.weekly.map((w) => pcItem("epic", { title: w.title, cover: w.cover, slug: w.slug, free: true }))
     // jogos grátis da Epic (lista do GeForce NOW): para os teres, "obténs" na loja da Epic
     const epicF2P = gfnList.filter((x) => x.sub.includes("Grátis") && x.sub.endsWith("Epic")).map((x) => pcItem("epic", { title: x.title, cover: x.cover, free: true }))
-    const steam = pcSrc.steam.map((g) => pcItem("steam", { title: g.title, cover: g.cover, appid: g.appid, free: true, genre: g.genre }))
+    // jogos em destaque escolhidos à mão (ex.: GOALS, futebol online grátis)
+    const featured = [pcItem("steam", { title: "GOALS", appid: 2753000, free: true, genre: "desporto", cover: "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2753000/e82c01d4d194e5652239f884cc023008b6168b50/header.jpg" })]
+    const steam = [...featured, ...pcSrc.steam.map((g) => pcItem("steam", { title: g.title, cover: g.cover, appid: g.appid, free: true, genre: g.genre }))]
     const steamMine = pcGames.filter((g) => g.source === "steam" && g.appid).map((g) => pcItem("steam", { title: g.title, cover: g.image, appid: g.appid, owned: true }))
     pcItems.set(mergePc([owned, steamMine, weekly, steam, epicF2P]))
   }, [epic.games, pcSrc, gfnList, pcGames])
@@ -2132,6 +2141,67 @@ export default function TvApp() {
       notify({ icon: "💬", text: `${m.name}: ${m.text.slice(0, 80)}`, go: `chat:${m.with}` })
     })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- conversa de voz (party)
+  const vstate = useStore(voice)
+  function openVoice() {
+    ui.current.vc = { f: 0 }
+    sfx.select()
+    go("voice")
+  }
+  async function voiceJoin(code?: string) {
+    toast(code ? "A entrar na conversa de voz…" : "A começar uma conversa de voz…", "#4dabff", <Mic className="size-[2.2vh]" />)
+    const id = await joinParty(code)
+    if (!id) {
+      sfx.no()
+      return toast(voice.get().error || "Não consegui começar a conversa de voz", "#ff5d5d"), null
+    }
+    sfx.join()
+    openVoice()
+    return id
+  }
+  async function voiceInvite(fid: string, name: string) {
+    const code = voice.get().code ?? (await voiceJoin())
+    if (!code) return
+    const ok = await social.inviteFriend(fid, code, "voice", "Conversa de voz")
+    toast(ok ? `Convite de voz enviado a ${name}` : "Não consegui convidar", ok ? "#19e3b1" : "#ff5d5d", <Mic className="size-[2.2vh]" />)
+  }
+  const VC_OPTS = () => (vstate.code ? [vstate.muted ? "Ligar o microfone" : "Silenciar o microfone", "Convidar um amigo", "Sair da conversa"] : ["Começar uma conversa de voz"])
+  function navVoice(ps: Press[]) {
+    const u = ui.current
+    const opts = VC_OPTS()
+    for (const p of ps) {
+      if (p.up || p.down || p.left || p.right) {
+        u.vc.f = clamp(u.vc.f + (p.down || p.right ? 1 : -1), 0, opts.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.c && vstate.code) setMuted(!vstate.muted)
+      if (p.a) {
+        if (!vstate.code) voiceJoin()
+        else if (u.vc.f === 0) setMuted(!vstate.muted)
+        else if (u.vc.f === 1) {
+          const online = social.friends.get().filter((x) => x.s === "ok")
+          if (!online.length) toast("Ainda não tens amigos para convidar", "#ffb84d")
+          else
+            openMenu(
+              "Convidar para a conversa",
+              "",
+              online.map((x) => ({ id: x.id, label: `${x.name}${social.isOnline(x.presence) ? " · online" : ""}` })),
+              (fid) => voiceInvite(fid, online.find((x) => x.id === fid)?.name ?? ""),
+            )
+        } else if (u.vc.f === 2) {
+          leaveParty()
+          toast("Saíste da conversa de voz")
+          u.vc.f = 0
+        }
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
 
   // ---- centro de notificações (como o da PS)
   type Notif = { id: number; icon: string; text: string; at: number; go?: string }
@@ -3302,6 +3372,7 @@ export default function TvApp() {
     if (id === "friends") openFriends()
     if (id === "captures") openCaptures()
     if (id === "trophies") openTrophies()
+    if (id === "voice") openVoice()
     if (id === "settings") openSettings()
     if (id === "off") (isNativeApp() ? quitApp() : nav("/"))
     bump()
@@ -3538,6 +3609,16 @@ export default function TvApp() {
 
   const toastsEl = (
     <div className="pointer-events-none fixed right-[3vw] top-[11vh] z-50 flex flex-col items-end gap-[1vh]">
+      {vstate.code && u.screen !== "voice" && (
+        <div className="flex items-center gap-[1vh] rounded-full bg-[#1b1c26]/95 px-[1.6vh] py-[0.8vh] text-[1.7vh] font-bold shadow-2xl ring-1 ring-white/10">
+          {vstate.muted ? <MicOff className="size-[2vh] text-[#ff5d5d]" /> : <Mic className="size-[2vh] text-mint" />}
+          {vstate.members.map((m) => (
+            <span key={m.id} className={`rounded-full transition-all ${m.speaking ? "ring-[0.3vh] ring-mint" : ""}`}>
+              <Avatar i={m.avatar} size={2.6} />
+            </span>
+          ))}
+        </div>
+      )}
       {toasts.map((t) => (
         <div key={t.id} className="console-toast flex items-center gap-[1.4vh] rounded-[1.6vh] bg-[#1b1c26]/95 px-[2vh] py-[1.4vh] text-[2vh] font-semibold shadow-2xl ring-1 ring-white/10 backdrop-blur">
           <span className="grid size-[3.6vh] place-items-center rounded-full text-black" style={{ background: t.color }}>
@@ -3812,7 +3893,13 @@ export default function TvApp() {
             </div>
             <p className="mt-[2vh] text-[3vh] font-extrabold">{u.invite.name} convidou-te</p>
             <p className="mt-[0.6vh] text-[2vh] text-white/60">
-              para jogar <b className="text-white">{u.invite.gameTitle}</b> na box dele
+              {u.invite.game === "voice" ? (
+                <>para uma <b className="text-white">conversa de voz</b></>
+              ) : (
+                <>
+                  para jogar <b className="text-white">{u.invite.gameTitle}</b> na box dele
+                </>
+              )}
             </p>
             <div className="mt-[3vh] grid grid-cols-2 gap-[1.4vh]">
               {["Entrar", "Agora não"].map((l, i) => (
@@ -5070,6 +5157,70 @@ export default function TvApp() {
       ["d", "Jogar online"],
       ["b", "Voltar"],
     ]
+  }
+
+  if (u.screen === "voice") {
+    const opts = VC_OPTS()
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <Mic className="size-[3.4vh] text-mint" /> Conversa de voz
+        {vstate.code && <span className="ml-[1vh] rounded-full bg-white/10 px-[1.6vh] py-[0.5vh] text-[1.7vh] font-semibold text-white/70">{vstate.members.length}/6 pessoas</span>}
+      </span>
+    )
+    content = (
+      <div className="flex h-full flex-col items-center justify-center">
+        {!vstate.code ? (
+          <div className="max-w-[80vh] text-center">
+            <div className="mx-auto grid size-[16vh] place-items-center rounded-full bg-mint/15">
+              <Mic className="size-[8vh] text-mint" />
+            </div>
+            <p className="mt-[3vh] text-[3.4vh] font-black">Fala com os teus amigos enquanto jogam</p>
+            <p className="mt-[1vh] text-[2vh] text-white/60">Liga um headset ou microfone. A conversa continua aberta mesmo durante os jogos. Até 6 pessoas.</p>
+          </div>
+        ) : (
+          <div className="flex flex-wrap justify-center gap-[4vh]">
+            {vstate.members.map((m) => (
+              <div key={m.id} className="flex w-[18vh] flex-col items-center text-center">
+                <span className={`relative rounded-full transition-all duration-100 ${m.speaking ? "ring-[0.7vh] ring-mint ring-offset-[0.6vh] ring-offset-[#07080c]" : ""} ${m.connected ? "" : "opacity-40"}`}>
+                  <Avatar i={m.avatar} size={13} />
+                  {m.muted && (
+                    <span className="absolute -bottom-[0.6vh] -right-[0.6vh] grid size-[5vh] place-items-center rounded-full bg-[#ff5d5d]">
+                      <MicOff className="size-[2.8vh]" />
+                    </span>
+                  )}
+                </span>
+                <span className="mt-[1.6vh] text-[2.2vh] font-extrabold">{m.me ? `${m.name} (tu)` : m.name}</span>
+                <span className="text-[1.6vh] text-white/50">{m.connected ? (m.speaking ? "a falar" : "ligado") : "a ligar…"}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="mt-[6vh] flex flex-wrap justify-center gap-[1.4vh]">
+          {opts.map((o, i) => (
+            <button
+              key={o}
+              onClick={() => {
+                u.vc.f = i
+                navVoice([{ a: true } as Press])
+              }}
+              className={`rounded-full px-[3.4vh] py-[1.6vh] text-[2.1vh] font-bold ${u.vc.f === i ? (o === "Sair da conversa" ? "bg-[#ff5d5d] text-black" : "bg-white text-black") : "bg-white/10"}`}
+            >
+              {o}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+    hints = vstate.code
+      ? [
+          ["a", "Escolher"],
+          ["c", vstate.muted ? "Ligar microfone" : "Silenciar"],
+          ["b", "Voltar (a conversa continua)"],
+        ]
+      : [
+          ["a", "Começar"],
+          ["b", "Voltar"],
+        ]
   }
 
   if (u.screen === "chat") {
