@@ -16,6 +16,12 @@ type DesktopBridge = {
   setConsoleMode?: (on: boolean) => Promise<void>
   setAutostart?: (on: boolean) => Promise<void>
   onGame?: (cb: (d: { playing: boolean; title?: string }) => void) => void
+  capture?: () => Promise<Capture | null>
+  captures?: () => Promise<Capture[]>
+  captureBig?: (name: string) => Promise<string | null>
+  captureDelete?: (name: string) => Promise<boolean>
+  captureFolder?: () => Promise<void>
+  onCaptured?: (cb: (c: Capture) => void) => void
   launchers?: () => Promise<Record<string, boolean>>
   installLauncher?: (name: string) => Promise<"ok" | "page" | "busy" | "error">
   onDownload?: (cb: (d: { name: string; p: number }) => void) => void
@@ -27,6 +33,7 @@ type DesktopBridge = {
   quit(): void
   onAppClosed(cb: () => void): void
 }
+export type Capture = { name: string; at?: number; game?: string | null; thumb: string }
 export type EpicGame = { app: string; title: string; image?: string; installed: boolean; size: number }
 type EpicBridge = {
   status(): Promise<{ ready: boolean; user: string | null; busy: string; platform: string }>
@@ -37,6 +44,7 @@ type EpicBridge = {
   install(app: string): Promise<"started" | "busy" | "error">
   cancel(): Promise<boolean>
   uninstall(app: string): Promise<boolean>
+  importInstalled?: () => Promise<{ ok: boolean; found: number; error?: string }>
   onProgress(cb: (d: { app: string; p: number; msg?: string }) => void): void
 }
 export type Drive = { root: string; label: string; total: number; free: number; hasPilotbox: boolean }

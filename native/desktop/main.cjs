@@ -2,7 +2,7 @@
 // A janela principal mostra a box (o site, por isso atualiza-se sozinha).
 // O YouTube, o Spotify, a Twitch e os jogos na nuvem abrem DENTRO da janela da box (por cima do menu)
 // e fecham-se com o botão do meio do comando (ou SELECT + START, ou a tecla Home).
-const { app, BrowserWindow, WebContentsView, ipcMain, net, shell, session, globalShortcut } = require("electron")
+const { app, BrowserWindow, WebContentsView, ipcMain, net, shell, session, globalShortcut, desktopCapturer, screen, nativeImage } = require("electron")
 const path = require("node:path")
 const { spawn } = require("node:child_process")
 const fs = require("node:fs")
@@ -260,6 +260,58 @@ ipcMain.handle("pb:autostart", (_e, on) => {
   } catch {}
 })
 
+// ---------------------------------------------------------------- capturas de ecrã (como o botão "Create" da PS)
+const capDir = () => path.join(app.getPath("pictures"), "Pilotbox")
+async function capture() {
+  try {
+    const d = screen.getPrimaryDisplay()
+    const size = { width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) }
+    const [src] = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: size })
+    if (!src) return null
+    fs.mkdirSync(capDir(), { recursive: true })
+    const t = new Date()
+    const pad = (n) => String(n).padStart(2, "0")
+    const name = `Pilotbox ${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}.${pad(t.getMinutes())}.${pad(t.getSeconds())}.png`
+    const file = path.join(capDir(), name)
+    fs.writeFileSync(file, src.thumbnail.toPNG())
+    const info = { name, game: playing?.title || null, thumb: src.thumbnail.resize({ width: 480 }).toDataURL() }
+    box?.webContents.send("pb:captured", info)
+    return info
+  } catch {
+    return null
+  }
+}
+ipcMain.handle("pb:capture", () => capture())
+ipcMain.handle("pb:captures", () => {
+  try {
+    return fs
+      .readdirSync(capDir())
+      .filter((f) => f.toLowerCase().endsWith(".png"))
+      .map((name) => ({ name, at: fs.statSync(path.join(capDir(), name)).mtimeMs }))
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 60)
+      .map((c) => ({ ...c, thumb: nativeImage.createFromPath(path.join(capDir(), c.name)).resize({ width: 420 }).toDataURL() }))
+  } catch {
+    return []
+  }
+})
+const capFile = (name) => (typeof name === "string" && /^[\w .-]+\.png$/i.test(name) ? path.join(capDir(), name) : null)
+ipcMain.handle("pb:capture-big", (_e, name) => {
+  const f = capFile(name)
+  return f && fs.existsSync(f) ? nativeImage.createFromPath(f).resize({ width: 1600 }).toDataURL("image/jpeg") : null
+})
+ipcMain.handle("pb:capture-delete", (_e, name) => {
+  const f = capFile(name)
+  if (!f) return false
+  try {
+    fs.unlinkSync(f)
+    return true
+  } catch {
+    return false
+  }
+})
+ipcMain.handle("pb:capture-folder", () => shell.openPath(capDir()))
+
 // ---------------------------------------------------------------- jogos instalados no PC (Steam e Epic)
 function readJSON(f) {
   try {
@@ -483,6 +535,7 @@ app.whenReady().then(() => {
   // Ctrl+Home traz a Pilotbox por cima de qualquer jogo
   try {
     globalShortcut.register("Control+Home", () => showBox())
+    globalShortcut.register("Control+F12", () => capture())
   } catch {}
   // o Steam fica a correr escondido (sem janela), para os jogos do Steam abrirem direto a partir da box
   if (process.platform === "win32") {

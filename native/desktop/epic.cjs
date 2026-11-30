@@ -217,6 +217,15 @@ function setup({ getBox, openView, closeView }) {
     return r.code === 0
   })
 
+  // trazer para a box os jogos que já estão instalados pelo programa da Epic (sem descarregar outra vez)
+  ipcMain.handle("pb:epic-import", async () => {
+    if (!fs.existsSync(exe())) return { ok: false, error: "A Epic ainda não está preparada na box" }
+    const before = Object.keys(readJSON(path.join(cfgDir(), "installed.json")) || {}).length
+    const r = await run(["-y", "egl-sync", "--import-only", "--one-shot"])
+    const after = Object.keys(readJSON(path.join(cfgDir(), "installed.json")) || {}).length
+    return { ok: r.code === 0, found: Math.max(0, after - before), error: r.code === 0 ? "" : (r.err.split("\n").filter(Boolean).pop() || "").slice(0, 160) }
+  })
+
   // ---- armazenamento
   ipcMain.handle("pb:storage-info", async () => {
     const dir = gamesDir()

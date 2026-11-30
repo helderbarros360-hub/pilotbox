@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
-import { Bell, Bluetooth, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { Bell, Bluetooth, Camera, Trophy as TrophyIcon, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
 import { BUTTONS, EMPTY_PAD, PhoneLink, TvHost, clearKeys, fixPad, isLocal, type OnlinePlayer, type ToPhone, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
 import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
@@ -15,8 +15,9 @@ import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import * as account from "@/lib/account"
 import { BUILD, report, setAppVersion, watchErrors } from "@/lib/report"
+import { TIER_COLOR, TROPHIES, mergeTrophies, track, trophiesOf, trophyData } from "./trophies"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, epicBridge, markAppOpen, openInBox, storageBridge, type StorageInfo, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, epicBridge, markAppOpen, openInBox, storageBridge, type Capture, type StorageInfo, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -27,7 +28,7 @@ const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: 
 const kbRows = (p: KbPurpose) => (p === "email" || p === "password" ? KB_ROWS.map((r) => r.replace("ç", "@")) : KB_ROWS)
 const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
-type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "lobby" | "game" | "end"
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "captures" | "trophies" | "lobby" | "game" | "end"
 type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite" | "menu" | "playing"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
@@ -171,6 +172,7 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
     icon: <HardDrive />,
     rows: [
       { id: "storageWhere", label: "Onde guardar os jogos", kind: "action", hint: "Este PC ou um disco externo (como na PS5)" },
+      { id: "importGames", label: "Trazer jogos que já tenho", kind: "action", hint: "Os jogos instalados pela Epic passam a abrir pela box, sem descarregar" },
       { id: "manageGames", label: "Gerir jogos e apps instalados", kind: "action", hint: "Abre a biblioteca para desinstalar" },
       { id: "clearCache", label: "Limpar ficheiros temporários", kind: "action", hint: "Os jogos e os utilizadores não são apagados" },
     ],
@@ -197,6 +199,8 @@ const QUICK = [
   { id: "store", label: "Loja", icon: <ShoppingBag /> },
   { id: "pair", label: "Comandos", icon: <Gamepad2 /> },
   { id: "friends", label: "Amigos", icon: <Users /> },
+  { id: "captures", label: "Capturas", icon: <Camera /> },
+  { id: "trophies", label: "Troféus", icon: <TrophyIcon /> },
   { id: "users", label: "Utilizador", icon: <UserPlus /> },
   { id: "settings", label: "Definições", icon: <Settings2 /> },
   { id: "off", label: "Desligar", icon: <Power /> },
@@ -375,6 +379,8 @@ export default function TvApp() {
     // amigos
     fr: { tab: 0, zone: "list" as "tabs" | "list", f: 0 },
     ep: { f: 0 },
+    cap: { f: 0, big: "" as string, bigImg: "" as string },
+    tro: { f: 0 },
     fmenu: { id: "", f: 0 },
     invite: null as social.Invite | null,
     inviteF: 0,
@@ -676,6 +682,7 @@ export default function TvApp() {
   let creating = false
   async function onSync(m: SyncMsg) {
     const on = online.current
+    if (!on.sync && m.mode === "game") trophy({ unlock: "online" })
     on.sync = m
     on.state = "open"
     if ((m.mode === "game" || m.mode === "end") && m.s !== undefined && GAMES[m.game]) {
@@ -1155,6 +1162,7 @@ export default function TvApp() {
   // ---- nuvem da conta: definições, biblioteca e imagem de fundo seguem-te para qualquer box
   async function applyCloud(pid: string, d: account.CloudUser | null | undefined) {
     if (!d) return
+    if (d.trophies) mergeTrophies(pid, d.trophies as never)
     if (d.settings) for (const [k, v] of Object.entries(d.settings)) if (k in settings.get()) setSetting(k as keyof ConsoleSettings, v as never)
     if (d.library) for (const id of [...d.library].reverse()) if (byId(id)) addToLibrary(id)
     if (d.wallpaper === "custom") {
@@ -1350,6 +1358,8 @@ export default function TvApp() {
       } else {
         // botão Pilotbox: centro de controlo, em qualquer menu
         const homeBtn = presses.find((p) => p.home)
+        // botão SELECT/SHARE (como o "Create" da PS): tira uma captura de ecrã
+        if (presses.some((p) => p.select) && window.pilotboxNative?.capture) takeCapture()
         // Modo Consola: com um jogo de PC aberto, o botão do meio traz a Pilotbox por cima do jogo
         if (homeBtn && playingRef.current && u.overlay !== "playing") {
           window.pilotboxNative?.showBox?.()
@@ -1387,6 +1397,8 @@ export default function TvApp() {
         else if (u.screen === "epic") navEpic(presses)
         else if (u.screen === "signup") navSignup(presses)
         else if (u.screen === "verify") navVerify(presses)
+        else if (u.screen === "captures") navCaptures(presses)
+        else if (u.screen === "trophies") navTrophies(presses)
         else if (u.overlay === "online") navOnlineMenu(presses)
         else if (u.screen === "lobby") navLobby(presses)
         else if (u.screen === "end") navEnd(presses)
@@ -1888,6 +1900,10 @@ export default function TvApp() {
         openFullApp("epic")
         continue
       }
+      if (p.start && ep.phase === "list") {
+        importEpicGames()
+        continue
+      }
       if (ep.phase === "login" && p.a) epicLogin()
       if (ep.phase === "error" && p.a) loadEpic()
       if (ep.phase !== "list") continue
@@ -2006,6 +2022,155 @@ export default function TvApp() {
       loadEpic()
     })
     openInBox(url, "epic")
+  }
+
+  // ---- trazer jogos da Epic já instalados (sem descarregar)
+  async function importEpicGames() {
+    const e = epicBridge()
+    if (!e?.importInstalled) {
+      sfx.no()
+      return toast("Atualiza a app da Pilotbox para usar isto", "#ffb84d")
+    }
+    const st = await e.status()
+    if (!st.ready || !st.user) {
+      toast("Primeiro entra na tua conta Epic Games na box", "#4dabff")
+      return openEpic()
+    }
+    toast("A procurar os jogos da Epic neste PC…", "#4dabff", <Download className="size-[2.2vh]" />)
+    const r = await e.importInstalled()
+    if (!r.ok) {
+      report("epic-importar", r.error ?? "")
+      return toast(`Não consegui trazer os jogos${r.error ? ` · ${r.error}` : ""}`, "#ff5d5d")
+    }
+    sfx.join()
+    toast(r.found ? `${r.found} jogo(s) da Epic agora abrem pela box, sem o programa da Epic!` : "Não encontrei jogos novos da Epic neste PC", r.found ? "#19e3b1" : "#ffb84d", <Check className="size-[2.2vh]" />)
+    loadPcGames()
+    loadEpic()
+  }
+
+  // ---- troféus
+  useStore(trophyData)
+  function trophy(ev: { stat?: string; add?: number; unlock?: string }) {
+    const pid = current.get()
+    if (!pid) return
+    const fresh = track(pid, ev)
+    for (const t of fresh) {
+      sfx.join()
+      toast(`Troféu desbloqueado · ${t.title}`, TIER_COLOR[t.tier], <span className="text-[2.2vh]">{t.icon}</span>)
+    }
+    if (fresh.length) {
+      const p = profiles.get().find((x) => x.id === pid)
+      if (p?.uid) account.saveCloud(pid, { trophies: trophiesOf(pid) as unknown as Record<string, unknown> })
+    }
+  }
+  function openTrophies() {
+    ui.current.tro = { f: 0 }
+    sfx.select()
+    go("trophies")
+  }
+  function navTrophies(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      const COLS = gridCols(3)
+      const mv = p.left ? -1 : p.right ? 1 : p.up ? -COLS : p.down ? COLS : 0
+      if (mv) {
+        u.tro.f = clamp(u.tro.f + mv, 0, TROPHIES.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+
+  // ---- capturas de ecrã (botão SELECT/SHARE do comando ou Ctrl+F12, também durante os jogos)
+  const [caps, setCaps] = useState<Capture[]>([])
+  useEffect(() => {
+    window.pilotboxNative?.onCaptured?.((c) => {
+      sfx.select()
+      toast(`Captura guardada${c.game ? ` · ${c.game}` : ""}`, "#19e3b1", <Camera className="size-[2.2vh]" />)
+      if (ui.current.screen === "captures") loadCaptures()
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  async function takeCapture() {
+    const n = window.pilotboxNative
+    if (!n?.capture) return toast("As capturas de ecrã funcionam na Pilotbox para computador", "#ffb84d")
+    const c = await n.capture()
+    if (!c) toast("Não consegui tirar a captura", "#ff5d5d")
+  }
+  async function loadCaptures() {
+    setCaps((await window.pilotboxNative?.captures?.()) ?? [])
+  }
+  function openCaptures() {
+    if (!window.pilotboxNative?.captures) {
+      sfx.no()
+      return toast("As capturas de ecrã funcionam na Pilotbox para computador (atualiza a app)", "#ffb84d")
+    }
+    ui.current.cap = { f: 0, big: "", bigImg: "" }
+    sfx.select()
+    go("captures")
+    loadCaptures()
+  }
+  async function capOpenBig(c: Capture) {
+    const u = ui.current
+    u.cap.big = c.name
+    u.cap.bigImg = c.thumb
+    bump()
+    const img = await window.pilotboxNative?.captureBig?.(c.name)
+    if (img && u.cap.big === c.name) {
+      u.cap.bigImg = img
+      bump()
+    }
+  }
+  function navCaptures(ps: Press[]) {
+    const u = ui.current
+    const cap = u.cap
+    for (const p of ps) {
+      if (cap.big) {
+        const c = caps.find((x) => x.name === cap.big)
+        if (p.b || p.a) {
+          cap.big = ""
+          sfx.back()
+          bump()
+        }
+        if (p.left || p.right) {
+          const i = clamp(caps.findIndex((x) => x.name === cap.big) + (p.right ? 1 : -1), 0, caps.length - 1)
+          cap.f = i
+          if (caps[i]) capOpenBig(caps[i])
+        }
+        if (p.d && c && who) {
+          shrinkImage(cap.bigImg).then((img) => {
+            if (setCustom(who.id, img)) {
+              toast("Imagem de fundo atualizada", "#19e3b1")
+              if (who.uid) account.saveWallpaper(who.id, img)
+            }
+          })
+        }
+        if (p.c && c) {
+          window.pilotboxNative?.captureDelete?.(c.name).then((ok) => {
+            toast(ok ? "Captura apagada" : "Não consegui apagar", ok ? undefined : "#ff5d5d")
+            cap.big = ""
+            loadCaptures()
+          })
+        }
+        continue
+      }
+      const COLS = gridCols(4)
+      const mv = p.left ? -1 : p.right ? 1 : p.up ? -COLS : p.down ? COLS : 0
+      if (mv) {
+        cap.f = clamp(cap.f + mv, 0, Math.max(0, caps.length - 1))
+        sfx.tick()
+        bump()
+      }
+      if (p.a && caps[cap.f]) capOpenBig(caps[cap.f])
+      if (p.d) window.pilotboxNative?.captureFolder?.()
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
   }
 
   const isLauncher = (it: Item) => it.id === "steam" || it.id === "epic"
@@ -2644,6 +2809,9 @@ export default function TvApp() {
       case "storageWhere":
         storageMenu()
         break
+      case "importGames":
+        importEpicGames()
+        break
       case "editUser":
         if (who) startNewUser(who.id)
         break
@@ -2871,6 +3039,8 @@ export default function TvApp() {
     if (id === "pair") open("pair")
     if (id === "users") switchUser()
     if (id === "friends") openFriends()
+    if (id === "captures") openCaptures()
+    if (id === "trophies") openTrophies()
     if (id === "settings") openSettings()
     if (id === "off") (isNativeApp() ? quitApp() : nav("/"))
     bump()
@@ -3057,6 +3227,17 @@ export default function TvApp() {
     latch.current.clear()
     const ev = g.update(dt, framePads)
     if (ev.sound) playSound(ev.sound)
+    // troféus (para o utilizador da box)
+    const gid = ui.current.gameId
+    if (ev.sound === "goal" && gid === "futebol") trophy({ stat: "goals" })
+    if (ev.sound === "boom" && gid === "tanques") trophy({ stat: "booms" })
+    if (ev.sound === "lap" && gid === "corrida") trophy({ stat: "laps" })
+    if (ev.end) {
+      trophy({ stat: "games" })
+      trophy({ stat: `played-${gid}` })
+      if (playersRef.current.length >= 4) trophy({ unlock: "party-4" })
+      if (playersRef.current.some((p) => p.kind === "online")) trophy({ unlock: "online" })
+    }
     if (ev.buzz && settings.get().vibrate) for (const b of ev.buzz) remotes.current.get(b.id)?.send({ t: "buzz", ms: b.ms })
     if (ev.end) setTimeout(() => go("end"), 900)
   }
@@ -4626,6 +4807,95 @@ export default function TvApp() {
     ]
   }
 
+  if (u.screen === "trophies") {
+    const d = who ? trophiesOf(who.id) : { got: {}, stats: {} as Record<string, number> }
+    const have = TROPHIES.filter((t) => d.got[t.id]).length
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <TrophyIcon className="size-[3.4vh] text-[#ffcc33]" /> Troféus
+        <span className="ml-[1vh] rounded-full bg-white/10 px-[1.6vh] py-[0.5vh] text-[1.7vh] font-semibold text-white/70">
+          {have}/{TROPHIES.length} · {Math.round((have / TROPHIES.length) * 100)}%
+        </span>
+      </span>
+    )
+    content = (
+      <div className="grid h-full grid-cols-[repeat(auto-fill,minmax(min(44vh,90vw),1fr))] content-start gap-[1.6vh] overflow-y-auto px-[1.4vh] pb-[4vh] pt-[1.4vh] [scrollbar-width:none]">
+        {TROPHIES.map((t, i) => {
+          const at = d.got[t.id]
+          const on = u.tro.f === i
+          return (
+            <div key={t.id} data-focus={on ? "true" : undefined} className={`flex items-center gap-[2vh] rounded-[2vh] px-[2.2vh] py-[1.8vh] transition-all ${on ? "scale-[1.02] bg-white/15 ring-[0.4vh] ring-white" : "bg-white/[.06]"} ${at ? "" : "opacity-55"}`}>
+              <span className="grid size-[7vh] shrink-0 place-items-center rounded-full text-[3.6vh]" style={{ background: at ? `${TIER_COLOR[t.tier]}33` : "#ffffff10", boxShadow: at ? `0 0 0 0.4vh ${TIER_COLOR[t.tier]}` : undefined }}>
+                {at ? t.icon : "🔒"}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[2.1vh] font-extrabold">{t.title}</span>
+                <span className="block text-[1.6vh] text-white/60">{t.desc}</span>
+                <span className="mt-[0.4vh] block text-[1.4vh] font-bold uppercase tracking-wider" style={{ color: TIER_COLOR[t.tier] }}>
+                  {t.tier}
+                  {at ? ` · ${new Date(at).toLocaleDateString("pt-PT")}` : ""}
+                </span>
+              </span>
+            </div>
+          )
+        })}
+      </div>
+    )
+    hints = [["b", "Voltar"]]
+  }
+
+  if (u.screen === "captures") {
+    const cap = u.cap
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <Camera className="size-[3.4vh]" /> Capturas
+        <span className="ml-[1vh] text-[1.7vh] font-semibold text-white/55">Botão SELECT/SHARE do comando ou Ctrl+F12 — também durante os jogos</span>
+      </span>
+    )
+    content = caps.length ? (
+      <div className="grid h-full grid-cols-[repeat(auto-fill,minmax(min(30vh,44vw),1fr))] content-start gap-[2vh] overflow-y-auto px-[1.4vh] pb-[4vh] pt-[1.4vh] [scrollbar-width:none]">
+        {caps.map((c, i) => {
+          const on = cap.f === i
+          return (
+            <button
+              key={c.name}
+              data-focus={on ? "true" : undefined}
+              onClick={() => {
+                cap.f = i
+                capOpenBig(c)
+              }}
+              className={`text-left transition-all ${on ? "scale-[1.04]" : "opacity-85"}`}
+            >
+              <img src={c.thumb} alt="" className={`aspect-video w-full rounded-[1.6vh] object-cover ${on ? "ring-[0.5vh] ring-white" : ""}`} />
+              <span className="mt-[0.8vh] block text-[1.6vh] text-white/60">{c.name.replace(/^Pilotbox /, "").replace(/\.png$/, "").replace(/\./g, ":")}</span>
+            </button>
+          )
+        })}
+      </div>
+    ) : (
+      <div className="grid h-[50vh] place-items-center text-center text-[2.2vh] text-white/60">Ainda não tens capturas. Carrega no botão SELECT/SHARE do comando (ou Ctrl+F12) para tirar uma.</div>
+    )
+    if (cap.big)
+      content = (
+        <>
+          {content}
+          <div className="fixed inset-0 z-30 grid place-items-center bg-black/90">
+            <img src={cap.bigImg} alt="" className="max-h-[80vh] max-w-[90vw] rounded-[1.6vh] shadow-2xl" />
+            <div className="absolute bottom-[4vh]">
+              <Hints items={[["d", "Usar como imagem de fundo"], ["c", "Apagar"], ["b", "Fechar"]]} />
+            </div>
+          </div>
+        </>
+      )
+    hints = cap.big
+      ? []
+      : [
+          ["a", "Ver"],
+          ["d", "Abrir a pasta"],
+          ["b", "Voltar"],
+        ]
+  }
+
   if (u.screen === "epic") {
     const f = clamp(u.ep.f, 0, Math.max(0, epic.games.length - 1))
     header = (
@@ -4693,6 +4963,7 @@ export default function TvApp() {
             ["a", g.installed ? "Jogar" : epicProg.current[g.app] !== undefined ? "A descarregar…" : "Descarregar"],
             ...(g.installed || epicProg.current[g.app] !== undefined ? ([["c", epicProg.current[g.app] !== undefined ? "Cancelar" : "Desinstalar"]] as [string, string][]) : []),
             ["d", "Loja Epic"],
+            ["start", "Trazer jogos já instalados"],
             ["b", "Voltar"],
           ]
         : [

@@ -70,7 +70,7 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'avatar', 'wallpaper', 'acc', 'settings', 'library', 'at']);
+        && request.resource.data.keys().hasOnly(['name', 'avatar', 'wallpaper', 'acc', 'settings', 'library', 'trophies', 'at']);
       // ficheiros pequenos da conta (ex.: imagem de fundo)
       match /data/{doc} {
         allow read: if signedIn() && request.auth.uid == uid;

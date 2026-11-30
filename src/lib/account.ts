@@ -6,7 +6,7 @@ import type { FirebaseApp } from "firebase/app"
 import type { Auth, User } from "firebase/auth"
 import type { Firestore } from "firebase/firestore"
 
-export type CloudUser = { name: string; avatar: number; wallpaper?: string; acc?: string; settings?: Record<string, unknown>; library?: string[] }
+export type CloudUser = { name: string; avatar: number; wallpaper?: string; acc?: string; settings?: Record<string, unknown>; library?: string[]; trophies?: Record<string, unknown> }
 type Conn = { app: FirebaseApp; auth: Auth; db: Firestore; a: typeof import("firebase/auth"); f: typeof import("firebase/firestore") }
 
 let conf: Record<string, string> | null = null
