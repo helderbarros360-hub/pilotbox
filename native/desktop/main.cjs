@@ -7,6 +7,7 @@ const path = require("node:path")
 const { spawn } = require("node:child_process")
 const fs = require("node:fs")
 const os = require("node:os")
+const epic = require("./epic.cjs")
 
 const BOX_URL = process.env.PILOTBOX_URL || "https://pilotbox.pages.dev/tv?app=desktop"
 const BOX_ORIGIN = new URL(BOX_URL).origin
@@ -70,6 +71,9 @@ function closeApp() {
   if (!appWin) return
   const v = appWin
   appWin = null
+  const cb = onAppClosed
+  onAppClosed = null
+  cb?.()
   try {
     box?.contentView.removeChildView(v)
   } catch {}
@@ -86,8 +90,10 @@ function fitApp() {
   const [w, h] = box.getContentSize()
   appWin.setBounds({ x: 0, y: 0, width: w, height: h })
 }
-function openApp(url, kind) {
+let onAppClosed = null
+function openApp(url, kind, onClosed) {
   closeApp()
+  onAppClosed = onClosed || null
   const v = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, "app-preload.cjs"),
@@ -135,6 +141,7 @@ function openApp(url, kind) {
   wc.on("render-process-gone", () => closeApp())
   wc.loadURL(url)
   wc.focus()
+  return wc
 }
 
 // o comando dentro das apps completas: setas, Enter, voltar, fechar
@@ -250,12 +257,18 @@ function steamGames() {
 }
 ipcMain.handle("pb:local-games", () => {
   try {
-    return [...epicGames(), ...steamGames()].sort((a, b) => a.title.localeCompare(b.title))
+    const mine = epic.installedGames()
+    const others = epicGames().filter((g) => !mine.some((m) => m.app === g.app))
+    return [...mine, ...others, ...steamGames()].sort((a, b) => a.title.localeCompare(b.title))
   } catch {
     return []
   }
 })
 ipcMain.handle("pb:launch", (_e, url) => {
+  // jogos da Epic instalados pela própria box
+  if (typeof url === "string" && url.startsWith("pilotbox-epic:")) {
+    return epic.launch(url.slice(14), () => box && (box.restore(), box.focus()))
+  }
   // só abre jogos (Steam e Epic), nada mais
   const ok = [
     /^steam:\/\/(rungameid|install|uninstall)\/\d+$/,
@@ -373,6 +386,7 @@ function startUpdates() {
 
 app.whenReady().then(() => {
   startUpdates()
+  epic.setup({ getBox: () => box, openView: (u, k, onClosed) => openApp(u, k, onClosed), closeView: () => closeApp() })
   // só as permissões de que a box precisa (ecrã inteiro, manter o ecrã ligado)
   const allow = ["fullscreen", "screen-wake-lock", "clipboard-sanitized-write"]
   for (const s of [session.defaultSession, session.fromPartition("persist:apps")]) s.setPermissionRequestHandler((_wc, perm, cb) => cb(allow.includes(perm)))

@@ -16,8 +16,21 @@ type DesktopBridge = {
   onUpdate?: (cb: (version: string) => void) => void
   installUpdate?: () => void
   onExternal?: (cb: (kind: string) => void) => void
+  epic?: EpicBridge
   quit(): void
   onAppClosed(cb: () => void): void
+}
+export type EpicGame = { app: string; title: string; image?: string; installed: boolean; size: number }
+type EpicBridge = {
+  status(): Promise<{ ready: boolean; user: string | null; busy: string; platform: string }>
+  setup(): Promise<"ok" | "error" | "only-windows">
+  login(): Promise<{ ok: boolean; user?: string | null }>
+  logout(): Promise<boolean>
+  library(): Promise<{ games?: EpicGame[]; error?: string }>
+  install(app: string): Promise<"started" | "busy" | "error">
+  cancel(): Promise<boolean>
+  uninstall(app: string): Promise<boolean>
+  onProgress(cb: (d: { app: string; p: number; msg?: string }) => void): void
 }
 declare global {
   interface Window {
@@ -193,4 +206,12 @@ export function onAppUpdate(cb: (version: string) => void) {
 /** a loja (Steam/Epic) dentro da box pediu para instalar/abrir no programa do PC */
 export function onExternalLauncher(cb: (kind: string) => void) {
   window.pilotboxNative?.onExternal?.(cb)
+}
+
+/** Epic Games integrada (só na app de computador para Windows) */
+export const epicBridge = () => window.pilotboxNative?.epic
+/** marca que há uma página por cima da box (ex.: login da Epic) — o comando fica só para ela */
+export function markAppOpen(open = true) {
+  wire()
+  appOpen = open
 }

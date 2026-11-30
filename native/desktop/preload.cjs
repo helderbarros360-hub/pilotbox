@@ -14,6 +14,17 @@ contextBridge.exposeInMainWorld("pilotboxNative", {
   onUpdate: (cb) => ipcRenderer.on("pb:update", (_e, v) => cb(v)),
   installUpdate: () => ipcRenderer.send("pb:install-update"),
   onExternal: (cb) => ipcRenderer.on("pb:external", (_e, k) => cb(k)),
+  epic: {
+    status: () => ipcRenderer.invoke("pb:epic-status"),
+    setup: () => ipcRenderer.invoke("pb:epic-setup"),
+    login: () => ipcRenderer.invoke("pb:epic-login"),
+    logout: () => ipcRenderer.invoke("pb:epic-logout"),
+    library: () => ipcRenderer.invoke("pb:epic-library"),
+    install: (a) => ipcRenderer.invoke("pb:epic-install", a),
+    cancel: () => ipcRenderer.invoke("pb:epic-cancel"),
+    uninstall: (a) => ipcRenderer.invoke("pb:epic-uninstall", a),
+    onProgress: (cb) => ipcRenderer.on("pb:epic-progress", (_e, d) => cb(d)),
+  },
   quit: () => ipcRenderer.send("pb:quit"),
   onAppClosed: (cb) => ipcRenderer.on("pb:app-closed", () => cb()),
 })

@@ -22,6 +22,7 @@
     "artifactName": "Pilotbox-${os}-${arch}.${ext}",
     "files": [
       "main.cjs",
+      "epic.cjs",
       "preload.cjs",
       "app-preload.cjs",
       "offline.html",

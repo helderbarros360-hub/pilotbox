@@ -14,7 +14,7 @@ import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, epicBridge, markAppOpen, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -23,7 +23,7 @@ type KbPurpose = "yt" | "join" | "handle" | "add"
 const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: "Código da box do teu amigo", handle: "Escolhe o teu ID online", add: "ID online do teu amigo" }
 const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
-type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "lobby" | "game" | "end"
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "lobby" | "game" | "end"
 type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
@@ -289,9 +289,12 @@ export default function TvApp() {
   const [pcGames, setPcGames] = useState<PcGame[]>([])
   const pcRef = useRef<PcGame[]>([])
   pcRef.current = pcGames
+  const loadPcGames = () => {
+    if (nativePlatform() === "desktop") getPcGames().then(setPcGames)
+  }
   useEffect(() => {
     if (nativePlatform() !== "desktop") return
-    const load = () => getPcGames().then(setPcGames)
+    const load = loadPcGames
     load()
     window.addEventListener("focus", load)
     return () => window.removeEventListener("focus", load)
@@ -324,6 +327,7 @@ export default function TvApp() {
     kb: { text: "", key: 11, caps: false, purpose: "yt" as KbPurpose },
     // amigos
     fr: { tab: 0, zone: "list" as "tabs" | "list", f: 0 },
+    ep: { f: 0 },
     fmenu: { id: "", f: 0 },
     invite: null as social.Invite | null,
     inviteF: 0,
@@ -1057,6 +1061,7 @@ export default function TvApp() {
         else if (u.screen === "youtube") navYouTube(presses)
         else if (u.screen === "guest") navGuest(presses)
         else if (u.screen === "friends") navFriends(presses)
+        else if (u.screen === "epic") navEpic(presses)
         else if (u.overlay === "online") navOnlineMenu(presses)
         else if (u.screen === "lobby") navLobby(presses)
         else if (u.screen === "end") navEnd(presses)
@@ -1427,11 +1432,129 @@ export default function TvApp() {
     onExternalLauncher((k) => toast(`O ${k === "steam" ? "Steam" : "Epic Games"} do PC está a descarregar o jogo · quando acabar, aparece no início da Pilotbox`, "#4dabff", <Download className="size-[2.2vh]" />))
     onAppUpdate(() => toast("Há uma versão nova da Pilotbox · instala-se sozinha quando fechares a app", "#19e3b1", <Download className="size-[2.2vh]" />))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  // ================================================================ Epic Games dentro da box
+  const [epic, setEpic] = useState<{ phase: "start" | "setup" | "login" | "loading" | "list" | "error"; user: string | null; games: EpicGame[]; msg: string }>({ phase: "start", user: null, games: [], msg: "" })
+  const epicProg = useRef<Record<string, number>>({})
+  useEffect(() => {
+    epicBridge()?.onProgress(({ app, p, msg }) => {
+      if (p >= 1 || p < 0) {
+        delete epicProg.current[app]
+        const g = epicRef.current.games.find((x) => x.app === app)
+        if (p >= 1) {
+          sfx.join()
+          toast(`${g?.title ?? app} está pronto a jogar!`, "#19e3b1", <Check className="size-[2.2vh]" />)
+          loadPcGames()
+          loadEpic()
+        } else toast(`Não consegui descarregar ${g?.title ?? app}${msg ? ` · ${msg.slice(0, 80)}` : ""}`, "#ff5d5d")
+      } else epicProg.current[app] = p
+      bump()
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const epicRef = useRef(epic)
+  epicRef.current = epic
+  async function loadEpic() {
+    const e = epicBridge()
+    if (!e) return
+    setEpic((x) => ({ ...x, phase: x.games.length ? x.phase : "loading", msg: "" }))
+    const st = await e.status()
+    if (!st.ready) {
+      setEpic((x) => ({ ...x, phase: "setup", msg: "A preparar a Epic Games na Pilotbox…" }))
+      const r = await e.setup()
+      if (r !== "ok") return setEpic((x) => ({ ...x, phase: "error", msg: r === "only-windows" ? "Por agora isto só funciona na Pilotbox para Windows." : "Não consegui preparar a Epic Games. Verifica a internet e tenta outra vez." }))
+    }
+    const st2 = await e.status()
+    if (!st2.user) return setEpic((x) => ({ ...x, phase: "login", user: null }))
+    const lib = await e.library()
+    if (lib.error || !lib.games) return setEpic((x) => ({ ...x, phase: "error", user: st2.user, msg: lib.error ?? "Erro" }))
+    const games = lib.games.sort((a, b) => Number(b.installed) - Number(a.installed) || a.title.localeCompare(b.title))
+    setEpic({ phase: "list", user: st2.user, games, msg: "" })
+  }
+  function openEpic() {
+    ui.current.ep = { f: 0 }
+    sfx.select()
+    go("epic")
+    loadEpic()
+  }
+  async function epicLogin() {
+    const e = epicBridge()
+    if (!e) return
+    markAppOpen()
+    toast("Entra na tua conta Epic Games · a Pilotbox não vê a tua palavra-passe", "#4dabff")
+    const r = await e.login()
+    markAppOpen(false)
+    if (r.ok) {
+      sfx.join()
+      toast(`Entraste como ${r.user}`, "#19e3b1", <Check className="size-[2.2vh]" />)
+      loadEpic()
+    } else toast("Não entraste na conta Epic", "#ffb84d")
+  }
+  async function epicAction(g: EpicGame) {
+    const e = epicBridge()
+    if (!e) return
+    if (g.installed) {
+      const ok = await launchPcGame({ id: "epicbox:" + g.app, title: g.title, source: "epic", launch: `pilotbox-epic:${g.app}` })
+      sfx.select()
+      return toast(ok ? `A abrir ${g.title}… quando saíres do jogo, voltas à Pilotbox` : `Não consegui abrir ${g.title}`, ok ? "#19e3b1" : "#ff5d5d", <Gamepad2 className="size-[2.2vh]" />)
+    }
+    if (epicProg.current[g.app] !== undefined) return toast(`${g.title} já está a descarregar…`)
+    const r = await e.install(g.app)
+    if (r === "busy") return toast("Espera que acabe o download que está a decorrer", "#ffb84d")
+    if (r !== "started") return toast("Não consegui começar o download", "#ff5d5d")
+    epicProg.current[g.app] = 0
+    sfx.select()
+    toast(`A descarregar ${g.title} para este PC…`, "#4dabff", <Download className="size-[2.2vh]" />)
+    bump()
+  }
+  function navEpic(ps: Press[]) {
+    const u = ui.current
+    const ep = epicRef.current
+    for (const p of ps) {
+      if (p.b) {
+        sfx.back()
+        go(u.back === "store" ? "store" : "home")
+        continue
+      }
+      if (p.d) {
+        sfx.select()
+        openFullApp("epic")
+        continue
+      }
+      if (ep.phase === "login" && p.a) epicLogin()
+      if (ep.phase === "error" && p.a) loadEpic()
+      if (ep.phase !== "list") continue
+      const n = ep.games.length
+      const COLS = gridCols(5)
+      const mv = p.left ? -1 : p.right ? 1 : p.up ? -COLS : p.down ? COLS : 0
+      if (mv) {
+        u.ep.f = clamp(u.ep.f + mv, 0, Math.max(0, n - 1))
+        sfx.tick()
+        bump()
+      }
+      const g = ep.games[u.ep.f]
+      if (!g) continue
+      if (p.a) epicAction(g)
+      if (p.c) {
+        if (epicProg.current[g.app] !== undefined) {
+          epicBridge()?.cancel()
+          toast("Download cancelado")
+        } else if (g.installed)
+          epicBridge()
+            ?.uninstall(g.app)
+            .then((ok) => {
+              toast(ok ? `${g.title} desinstalado` : "Não consegui desinstalar", ok ? undefined : "#ff5d5d")
+              loadPcGames()
+              loadEpic()
+            })
+      }
+    }
+  }
+
   const isLauncher = (it: Item) => it.id === "steam" || it.id === "epic"
   // ✕ = abre a loja DENTRO da box
   function activateLauncher(it: Item) {
     if (!library.get().includes(it.id)) addToLibrary(it.id)
     touch(it.id)
+    if (it.id === "epic" && epicBridge()) return openEpic()
     if (!isNativeApp()) {
       sfx.no()
       return toast(`A loja ${it.title} abre dentro da box na app da Pilotbox (computador ou Android)`, "#ffb84d")
@@ -1480,8 +1603,11 @@ export default function TvApp() {
       return
     }
     touch(it.id)
-    // jogo na nuvem: corre SEMPRE dentro da box (a versão do PC fica nas opções ☰)
+    // jogo na nuvem: se a box o instalou neste PC (Epic da Pilotbox), abre essa versão — sem limites;
+    // senão corre na nuvem dentro da box (a versão do programa da Epic/Steam fica nas opções ☰)
     if (it.kind === "cloud") {
+      const mine = pcVersion(it.id)
+      if (mine?.id.startsWith("epicbox:")) return playPc(mine)
       if (isNativeApp()) {
         sfx.select()
         toast(`A abrir ${it.title} na nuvem… para voltar, mantém o botão do meio 1 segundo`, "#19e3b1", <Cloud className="size-[2.2vh]" />)
@@ -3732,6 +3858,82 @@ export default function TvApp() {
       ["d", "Jogar online"],
       ["b", "Voltar"],
     ]
+  }
+
+  if (u.screen === "epic") {
+    const f = clamp(u.ep.f, 0, Math.max(0, epic.games.length - 1))
+    header = (
+      <span className="flex items-center gap-[1.4vh] text-[2.8vh] font-extrabold">
+        <img src={siteLogo("epicgames.com")} alt="" className="size-[4vh] rounded-[1vh] bg-white/90 p-[0.4vh]" /> Epic Games
+        {epic.user && <span className="ml-[1vh] rounded-full bg-white/10 px-[1.6vh] py-[0.5vh] text-[1.7vh] font-semibold text-white/70">Conta: <b className="text-white">{epic.user}</b></span>}
+      </span>
+    )
+    const box = (title: string, text: string, btn?: string) => (
+      <div className="mx-auto mt-[8vh] max-w-[76vh] rounded-[3vh] bg-white/[.05] p-[4vh] text-center">
+        <p className="text-[3vh] font-extrabold">{title}</p>
+        <p className="mt-[1.2vh] text-[1.9vh] text-white/60">{text}</p>
+        {btn && (
+          <button onClick={() => (epic.phase === "login" ? epicLogin() : loadEpic())} className="mt-[3vh] inline-flex items-center gap-[1vh] rounded-full bg-white px-[3vh] py-[1.4vh] text-[2.2vh] font-extrabold text-black">
+            <G k="a" /> {btn}
+          </button>
+        )}
+      </div>
+    )
+    content =
+      epic.phase === "login"
+        ? box("Entra na tua conta Epic Games", "Abre-se a página oficial da Epic aqui dentro. Entras uma vez e fica guardado nesta Pilotbox. Depois vês os teus jogos (e os grátis que apanhaste), descarregas e jogas sem sair da box.", "Entrar na conta Epic")
+        : epic.phase === "error"
+          ? box("Ups", epic.msg, "Tentar outra vez")
+          : epic.phase !== "list"
+            ? box(epic.phase === "setup" ? "A preparar…" : "A carregar os teus jogos…", epic.msg || "Só demora uns segundos.")
+            : epic.games.length === 0
+              ? box("Ainda não tens jogos na Epic", "Carrega em △ para abrir a loja da Epic e apanhar os jogos grátis da semana. Depois voltam a aparecer aqui.")
+              : (
+                <div className="grid h-full grid-cols-[repeat(auto-fill,minmax(min(26vh,40vw),1fr))] content-start gap-[2.4vh] overflow-y-auto px-[1.4vh] pb-[4vh] pt-[1.4vh] [scrollbar-width:none]">
+                  {epic.games.map((g, i) => {
+                    const on = i === f
+                    const prog = epicProg.current[g.app]
+                    return (
+                      <button
+                        key={g.app}
+                        data-focus={on ? "true" : undefined}
+                        onClick={() => {
+                          if (u.ep.f === i) epicAction(g)
+                          u.ep.f = i
+                          bump()
+                        }}
+                        className={`text-left transition-all ${on ? "scale-[1.05]" : "opacity-85"}`}
+                      >
+                        <span className={`relative block aspect-video overflow-hidden rounded-[1.8vh] bg-white/10 ${on ? "ring-[0.5vh] ring-white" : ""}`}>
+                          <span className="absolute inset-0 grid place-items-center px-[1vh] text-center text-[2vh] font-black">{g.title}</span>
+                          {g.image && <img src={g.image} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />}
+                          {prog !== undefined && (
+                            <span className="absolute inset-x-0 bottom-0 h-[1vh] bg-black/60">
+                              <span className="block h-full bg-mint transition-all" style={{ width: `${Math.max(3, prog * 100)}%` }} />
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-[1vh] block truncate text-[2vh] font-bold">{g.title}</span>
+                        <span className={`block text-[1.5vh] ${g.installed ? "text-mint" : "text-white/55"}`}>{prog !== undefined ? `A descarregar… ${Math.round(prog * 100)}%` : g.installed ? `Instalado${g.size ? ` · ${fmtBytes(g.size)}` : ""}` : "Na tua conta · Descarregar"}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )
+    const g = epic.games[f]
+    hints =
+      epic.phase === "list" && g
+        ? [
+            ["a", g.installed ? "Jogar" : epicProg.current[g.app] !== undefined ? "A descarregar…" : "Descarregar"],
+            ...(g.installed || epicProg.current[g.app] !== undefined ? ([["c", epicProg.current[g.app] !== undefined ? "Cancelar" : "Desinstalar"]] as [string, string][]) : []),
+            ["d", "Loja Epic"],
+            ["b", "Voltar"],
+          ]
+        : [
+            ...(epic.phase === "login" ? ([["a", "Entrar na conta"]] as [string, string][]) : []),
+            ["d", "Loja Epic"],
+            ["b", "Voltar"],
+          ]
   }
 
   if (u.screen === "friends") {
