@@ -9,7 +9,28 @@ const REL = "https://github.com/helderbarros360-hub/pilotbox/releases/latest"
 const DL = {
   android: `${REL}/download/Pilotbox-android.apk`,
   windows: `${REL}/download/Pilotbox-win-x64.exe`,
+  mac: `${REL}/download/Pilotbox-mac-arm64.dmg`,
+  linux: `${REL}/download/Pilotbox-linux-x86_64.AppImage`,
   all: REL,
+}
+
+type Plat = "windows" | "android" | "mac" | "linux" | "ios" | "other"
+function detectPlat(): Plat {
+  if (isIOS()) return "ios"
+  if (isAndroid()) return "android"
+  if (isWindows()) return "windows"
+  const ua = navigator.userAgent
+  if (/Macintosh|Mac OS X/i.test(ua)) return "mac"
+  if (/Linux|X11|CrOS/i.test(ua)) return "linux"
+  return "other"
+}
+const PLAT_INFO: Record<Plat, { name: string; size?: string; url?: string }> = {
+  windows: { name: "Windows", size: "115 MB", url: DL.windows },
+  android: { name: "Android", size: "10 MB", url: DL.android },
+  mac: { name: "Mac (chip Apple)", size: "114 MB", url: DL.mac },
+  linux: { name: "Linux", size: "119 MB", url: DL.linux },
+  ios: { name: "iPhone e iPad" },
+  other: { name: "este aparelho" },
 }
 
 // Página da Pilotbox: instalar a box neste aparelho, ou usar o telemóvel como comando
@@ -18,6 +39,8 @@ export default function Home() {
   const done = useStore(installed)
   const [help, setHelp] = useState(false)
   const ios = isIOS()
+  const plat = detectPlat()
+  const info = PLAT_INFO[plat]
   // na app instalada, entra logo na box
   if (isNativeApp()) return <Navigate to="/tv" replace />
 
@@ -45,9 +68,22 @@ export default function Home() {
                 <Tv className="size-6" /> Abrir a box
               </Link>
             ) : (
-              <button onClick={onInstall} className="flex h-14 items-center gap-2 rounded-2xl bg-mint px-7 text-lg font-extrabold text-black transition-transform hover:-translate-y-0.5">
-                <Download className="size-6" /> Instalar a Pilotbox
-              </button>
+              info.url ? (
+                // descarrega logo a app certa para este aparelho
+                <a href={info.url} onClick={() => setHelp(true)} className="flex h-14 items-center gap-3 rounded-2xl bg-mint px-7 text-black transition-transform hover:-translate-y-0.5">
+                  <Download className="size-6" />
+                  <span className="text-left leading-tight">
+                    <span className="block text-lg font-extrabold">Instalar a Pilotbox</span>
+                    <span className="block text-xs font-semibold text-black/65">
+                      para {info.name} · {info.size}
+                    </span>
+                  </span>
+                </a>
+              ) : (
+                <button onClick={onInstall} className="flex h-14 items-center gap-2 rounded-2xl bg-mint px-7 text-lg font-extrabold text-black transition-transform hover:-translate-y-0.5">
+                  <Download className="size-6" /> Instalar a Pilotbox
+                </button>
+              )
             )}
             <Link to="/tv" className="flex h-14 items-center gap-2 rounded-2xl bg-white/10 px-6 font-bold ring-1 ring-white/15">
               <Tv className="size-5" /> Abrir sem instalar
@@ -57,9 +93,47 @@ export default function Home() {
             </Link>
           </div>
 
+          {!done && (
+            <p className="mt-3 text-sm text-white/50">
+              Outro aparelho?{" "}
+              <a href="#descarregar" className="underline">
+                Ver todas as versões
+              </a>
+            </p>
+          )}
+
           {help && !done && (
             <div className="mx-auto mt-5 max-w-md rounded-2xl bg-white/[.08] p-5 text-left text-sm leading-relaxed ring-1 ring-white/10">
-              {ios ? (
+              {plat === "windows" ? (
+                <ol className="list-decimal space-y-1 pl-5">
+                  <li>
+                    Se o browser disser que o ficheiro "não é habitualmente transferido", carrega em <b>⋯ → Manter</b> (e depois <b>Manter mesmo assim</b>).
+                  </li>
+                  <li>Abre o ficheiro descarregado.</li>
+                  <li>
+                    Se aparecer "O Windows protegeu o computador", carrega em <b>Mais informações → Executar mesmo assim</b>.
+                  </li>
+                  <li>A Pilotbox instala-se e abre sozinha. Fica um atalho no ambiente de trabalho.</li>
+                </ol>
+              ) : plat === "android" ? (
+                <ol className="list-decimal space-y-1 pl-5">
+                  <li>Abre o ficheiro .apk descarregado (nas notificações ou na pasta Transferências).</li>
+                  <li>
+                    Se o telemóvel pedir, permite <b>instalar apps desta origem</b>.
+                  </li>
+                  <li>
+                    Carrega em <b>Instalar</b>. A Pilotbox aparece junto das outras apps.
+                  </li>
+                </ol>
+              ) : plat === "mac" ? (
+                <p>
+                  Abre o .dmg e arrasta a Pilotbox para <b>Aplicações</b>. Na primeira vez, clica com o botão direito na app → <b>Abrir</b>.
+                </p>
+              ) : plat === "linux" ? (
+                <p>
+                  Dá permissão de execução ao ficheiro (<code>chmod +x Pilotbox-*.AppImage</code>) e abre-o.
+                </p>
+              ) : ios ? (
                 <p className="flex flex-wrap items-center gap-1">
                   No iPhone/iPad, abre no <b>Safari</b>, toca em <Share className="inline size-4" /> <b>Partilhar</b> e depois em <SquarePlus className="inline size-4" /> <b>Adicionar ao ecrã principal</b>.
                 </p>
