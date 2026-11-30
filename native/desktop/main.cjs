@@ -122,6 +122,11 @@ ipcMain.handle("pb:bluetooth", async () => {
   } catch {}
 })
 ipcMain.on("pb:quit", () => app.quit())
+// espaço livre no disco onde a Pilotbox está instalada
+ipcMain.handle("pb:disk", async () => {
+  const st = await require("node:fs").promises.statfs(app.getPath("userData"))
+  return { total: st.blocks * st.bsize, free: st.bavail * st.bsize }
+})
 ipcMain.handle("pb:version", () => app.getVersion())
 
 app.on("second-instance", () => {

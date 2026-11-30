@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
-import { Bluetooth, Cable, Check, Cloud, Download, Gamepad2, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { Bluetooth, Cable, Check, Cloud, Download, Gamepad2, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
 import { BUTTONS, EMPTY_PAD, TvHost, clearKeys, isLocal, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
 import type { Football } from "./football"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
@@ -53,6 +53,18 @@ function ago(iso: string) {
   if (d < 86400 * 30) return `há ${Math.round(d / 86400)} dias`
   if (d < 86400 * 365) return `há ${Math.round(d / 86400 / 30)} meses`
   return `há ${Math.round(d / 86400 / 365)} anos`
+}
+
+function fmtBytes(n: number) {
+  if (n < 1024) return `${Math.round(n)} B`
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`
+  return `${(n / 1024 ** 3).toFixed(1)} GB`
+}
+function parseSize(s: string) {
+  const m = /([\d.,]+)\s*(KB|MB|GB)/i.exec(s)
+  if (!m) return 0
+  return parseFloat(m[1].replace(",", ".")) * { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[m[2].toUpperCase() as "KB"]
 }
 
 // loja
@@ -112,6 +124,14 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
     name: "Jogos",
     icon: <span className="text-[2.6vh]">⚽</span>,
     rows: [{ id: "minutes", label: "Duração do futebol", kind: "range", min: 1, max: 10, step: 1, unit: " min" }],
+  },
+  {
+    name: "Armazenamento",
+    icon: <HardDrive />,
+    rows: [
+      { id: "manageGames", label: "Gerir jogos e apps instalados", kind: "action", hint: "Abre a biblioteca para desinstalar" },
+      { id: "clearCache", label: "Limpar ficheiros temporários", kind: "action", hint: "Os jogos e os utilizadores não são apagados" },
+    ],
   },
   {
     name: "Sistema",
@@ -212,6 +232,7 @@ export default function TvApp() {
   const bump = () => setTick((x) => (x + 1) % 1e9)
   const fileInput = useRef<HTMLInputElement>(null)
   const ytPaused = useRef(false)
+  const [storage, setStorage] = useState<{ used: number; quota: number; disk?: { total: number; free: number }; parts: { label: string; bytes: number; color: string }[] } | null>(null)
 
   const ui = useRef({
     screen: "boot" as Screen,
@@ -1415,6 +1436,13 @@ export default function TvApp() {
       case "bluetooth":
         openBluetooth()
         break
+      case "clearCache":
+        clearCache()
+        break
+      case "manageGames":
+        u.libF = 0
+        go("library")
+        break
       case "install":
         doInstall()
         break
@@ -1447,6 +1475,51 @@ export default function TvApp() {
     }
     toast(isIOS() ? "No Safari: Partilhar → Adicionar ao ecrã principal" : "No Chrome/Edge: menu ⋮ → Instalar a Pilotbox", "#ffb84d", <Download className="size-[2.2vh]" />)
   }
+
+  // ---------------------------------------------------------------- armazenamento
+  async function loadStorage() {
+    const est = (await navigator.storage?.estimate?.().catch(() => null)) as (StorageEstimate & { usageDetails?: Record<string, number> }) | null
+    let local = 0
+    let wp = 0
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)!
+        const n = (k.length + (localStorage.getItem(k)?.length ?? 0)) * 2
+        if (k.startsWith("playbox:wp:")) wp += n
+        else local += n
+      }
+    } catch {}
+    const games = library
+      .get()
+      .map(byId)
+      .filter((x): x is Item => !!x && x.kind === "game")
+      .reduce((t, it) => t + parseSize(it.size), 0)
+    const cache = est?.usageDetails?.caches ?? Math.max(0, (est?.usage ?? 0) - local - wp)
+    const disk = await window.pilotboxNative?.disk?.().catch(() => undefined)
+    setStorage({
+      used: games + cache + local + wp,
+      quota: est?.quota ?? 0,
+      disk,
+      parts: [
+        { label: "Jogos", bytes: games, color: "#19e3b1" },
+        { label: "Imagens de fundo", bytes: wp, color: "#c77dff" },
+        { label: "Utilizadores e definições", bytes: local, color: "#4dabff" },
+        { label: "Ficheiros temporários", bytes: cache, color: "#ffb84d" },
+      ],
+    })
+  }
+  async function clearCache() {
+    try {
+      for (const k of await caches.keys()) await caches.delete(k)
+      toast("Ficheiros temporários apagados", "#19e3b1")
+    } catch {
+      toast("Não foi possível limpar", "#ff5d5d")
+    }
+    loadStorage()
+  }
+  useEffect(() => {
+    if (ui.current.screen === "settings" && SECTIONS[ui.current.se.sec].name === "Armazenamento") loadStorage()
+  }, [ui.current.screen, ui.current.se.sec]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function onPickFile(f: File | undefined) {
     const who = me()
@@ -2512,6 +2585,46 @@ export default function TvApp() {
                   <span className="absolute inset-x-0 bottom-0 bg-black/55 px-[1vh] py-[0.4vh] text-[1.4vh] font-semibold">{w.id === "game" ? "Arte do jogo" : w.name}</span>
                 </button>
               ))}
+            </div>
+          )}
+          {sec.name === "Armazenamento" && (
+            <div className="mb-[2.4vh] rounded-[2vh] bg-white/[.06] p-[2.4vh]">
+              {!storage ? (
+                <p className="animate-pulse text-[2vh] text-white/55">A calcular…</p>
+              ) : (
+                <>
+                  {storage.disk ? (
+                    <>
+                      <p className="text-[2.2vh] font-bold">
+                        Disco deste aparelho: <span className="text-mint">{fmtBytes(storage.disk.free)} livres</span> de {fmtBytes(storage.disk.total)}
+                      </p>
+                      <div className="mt-[1.4vh] h-[1.6vh] overflow-hidden rounded-full bg-white/10">
+                        <div className="h-full rounded-full bg-white/50" style={{ width: `${((storage.disk.total - storage.disk.free) / storage.disk.total) * 100}%` }} />
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-[2.2vh] font-bold">
+                      A Pilotbox está a usar <span className="text-mint">{fmtBytes(storage.used)}</span>
+                      {storage.quota > 0 && <span className="font-normal text-white/60"> · pode usar até {fmtBytes(storage.quota)} neste aparelho</span>}
+                    </p>
+                  )}
+                  <div className="mt-[1.6vh] flex h-[1.6vh] overflow-hidden rounded-full bg-white/10">
+                    {storage.parts.map((p) => (
+                      <div key={p.label} style={{ width: `${(p.bytes / Math.max(1, storage.used)) * 100}%`, background: p.color }} />
+                    ))}
+                  </div>
+                  <div className="mt-[1.6vh] grid grid-cols-2 gap-[1vh] text-[1.8vh]">
+                    {storage.parts.map((p) => (
+                      <span key={p.label} className="flex items-center gap-[1vh]">
+                        <span className="size-[1.4vh] rounded-full" style={{ background: p.color }} />
+                        {p.label}
+                        <span className="ml-auto pr-[2vh] font-semibold tabular-nums text-white/70">{fmtBytes(p.bytes)}</span>
+                      </span>
+                    ))}
+                  </div>
+                  {storage.disk && <p className="mt-[1.4vh] text-[1.6vh] text-white/50">A Pilotbox ocupa {fmtBytes(storage.used)} deste espaço.</p>}
+                </>
+              )}
             </div>
           )}
           {sec.name === "Comandos" && (

@@ -7,6 +7,7 @@ type DesktopBridge = {
   version: string
   openApp(url: string, kind: string): Promise<void>
   openBluetooth(): Promise<void>
+  disk?: () => Promise<{ total: number; free: number }>
   quit(): void
   onAppClosed(cb: () => void): void
 }
