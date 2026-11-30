@@ -17,6 +17,7 @@ type DesktopBridge = {
   installUpdate?: () => void
   onExternal?: (cb: (kind: string) => void) => void
   epic?: EpicBridge
+  storage?: StorageBridge
   quit(): void
   onAppClosed(cb: () => void): void
 }
@@ -31,6 +32,15 @@ type EpicBridge = {
   cancel(): Promise<boolean>
   uninstall(app: string): Promise<boolean>
   onProgress(cb: (d: { app: string; p: number; msg?: string }) => void): void
+}
+export type Drive = { root: string; label: string; total: number; free: number; hasPilotbox: boolean }
+export type StorageInfo = { path: string; isDefault: boolean; disk: { total: number; free: number } | null; drives: Drive[] }
+type StorageBridge = {
+  info(): Promise<StorageInfo>
+  pick(): Promise<string | null>
+  set(p: string): Promise<{ ok: boolean; path?: string; found?: number; error?: string }>
+  move(): Promise<number>
+  onMoving(cb: (d: { title: string }) => void): void
 }
 declare global {
   interface Window {
@@ -224,3 +234,5 @@ export async function openInBox(url: string, kind = "page"): Promise<boolean> {
   await window.pilotboxNative!.openApp(url, kind)
   return true
 }
+
+export const storageBridge = () => window.pilotboxNative?.storage

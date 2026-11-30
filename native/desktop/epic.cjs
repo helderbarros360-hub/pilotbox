@@ -2,7 +2,7 @@
 // Usa o Legendary (cliente de código aberto da Epic Games Store) para entrar na conta,
 // ver os jogos da conta, descarregá-los, abri-los e desinstalá-los — tudo a partir da box.
 // A pessoa entra na conta na própria página oficial da Epic (a box nunca vê a palavra-passe).
-const { app, ipcMain, net } = require("electron")
+const { app, ipcMain, net, dialog } = require("electron")
 const { spawn } = require("node:child_process")
 const path = require("node:path")
 const fs = require("node:fs")
@@ -17,7 +17,46 @@ const LOGIN_URL =
 const dir = () => path.join(app.getPath("userData"), "epic")
 const cfgDir = () => path.join(dir(), "config")
 const exe = () => path.join(dir(), process.platform === "win32" ? "legendary.exe" : "legendary")
-const gamesDir = () => path.join(os.homedir(), "Pilotbox Games")
+// ---- armazenamento da Pilotbox: uma pasta só dela, no disco do PC ou num disco externo (como na PS5)
+const storeCfg = () => path.join(app.getPath("userData"), "storage.json")
+const defaultDir = () => path.join(os.homedir(), "Pilotbox Games")
+const gamesDir = () => readJSON(storeCfg())?.path || defaultDir()
+const marker = (dir = gamesDir()) => path.join(dir, "pilotbox-storage.json")
+/** guarda no próprio armazenamento a lista dos jogos que lá estão (para outro PC os reconhecer) */
+function writeMarker() {
+  try {
+    const inst = readJSON(path.join(cfgDir(), "installed.json")) || {}
+    const dir = gamesDir()
+    const games = Object.values(inst)
+      .filter((g) => g && !g.is_dlc && String(g.install_path || "").startsWith(dir))
+      .map((g) => ({ app: g.app_name, title: g.title, folder: path.basename(g.install_path), size: g.install_size || 0 }))
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(marker(dir), JSON.stringify({ pilotbox: 1, games }, null, 1))
+  } catch {}
+}
+async function statfs(p) {
+  try {
+    const st = await fs.promises.statfs(p)
+    return { total: st.blocks * st.bsize, free: st.bavail * st.bsize }
+  } catch {
+    return null
+  }
+}
+async function drives() {
+  const out = []
+  if (process.platform === "win32") {
+    for (const l of "CDEFGHIJKLMNOPQRSTUVWXYZ") {
+      const root = `${l}:\\`
+      if (!fs.existsSync(root)) continue
+      const st = await statfs(root)
+      if (st && st.total > 4e9) out.push({ root, label: `Disco ${l}:`, ...st, hasPilotbox: fs.existsSync(marker(path.join(root, "Pilotbox Games"))) })
+    }
+  } else {
+    const st = await statfs(os.homedir())
+    if (st) out.push({ root: os.homedir(), label: "Este computador", ...st, hasPilotbox: fs.existsSync(marker(defaultDir())) })
+  }
+  return out
+}
 const env = () => ({ ...process.env, LEGENDARY_CONFIG_PATH: cfgDir(), PYTHONIOENCODING: "utf-8" })
 
 function readJSON(f) {
@@ -161,6 +200,7 @@ function setup({ getBox, openView, closeView }) {
     proc.on("close", (code) => {
       busy = ""
       proc = null
+      writeMarker()
       send("pb:epic-progress", { app: appName, p: code === 0 ? 1 : -1, msg: code === 0 ? "" : last })
     })
     return "started"
@@ -173,7 +213,58 @@ function setup({ getBox, openView, closeView }) {
   ipcMain.handle("pb:epic-uninstall", async (_e, appName) => {
     if (typeof appName !== "string" || !/^[\w.-]+$/.test(appName)) return false
     const r = await run(["-y", "uninstall", appName])
+    writeMarker()
     return r.code === 0
+  })
+
+  // ---- armazenamento
+  ipcMain.handle("pb:storage-info", async () => {
+    const dir = gamesDir()
+    fs.mkdirSync(dir, { recursive: true })
+    return { path: dir, isDefault: dir === defaultDir(), disk: await statfs(dir), drives: await drives() }
+  })
+  ipcMain.handle("pb:storage-pick", async () => {
+    const r = await dialog.showOpenDialog(getBox(), { title: "Onde guardar os jogos da Pilotbox", properties: ["openDirectory", "createDirectory"] })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  // muda o armazenamento; se já houver jogos da Pilotbox lá (ex.: disco externo de outro PC), reconhece-os
+  ipcMain.handle("pb:storage-set", async (_e, where) => {
+    if (typeof where !== "string" || !where) return { ok: false }
+    const dir = path.basename(where) === "Pilotbox Games" ? where : path.join(where, "Pilotbox Games")
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+    } catch {
+      return { ok: false, error: "Não consegui usar esse disco" }
+    }
+    fs.writeFileSync(storeCfg(), JSON.stringify({ path: dir }))
+    let found = 0
+    const m = readJSON(marker(dir))
+    if (m?.games?.length && fs.existsSync(exe())) {
+      const inst = readJSON(path.join(cfgDir(), "installed.json")) || {}
+      for (const g of m.games) {
+        if (inst[g.app]) continue
+        const folder = path.join(dir, g.folder)
+        if (!fs.existsSync(folder)) continue
+        const r = await run(["-y", "import", g.app, folder])
+        if (r.code === 0) found++
+      }
+    }
+    writeMarker()
+    return { ok: true, path: dir, found }
+  })
+  // passa os jogos já instalados para o armazenamento novo
+  ipcMain.handle("pb:storage-move", async () => {
+    const dir = gamesDir()
+    const inst = readJSON(path.join(cfgDir(), "installed.json")) || {}
+    let moved = 0
+    for (const g of Object.values(inst)) {
+      if (!g || g.is_dlc || String(g.install_path || "").startsWith(dir)) continue
+      send("pb:storage-moving", { title: g.title })
+      const r = await run(["-y", "move", g.app_name, dir])
+      if (r.code === 0) moved++
+    }
+    writeMarker()
+    return moved
   })
 }
 

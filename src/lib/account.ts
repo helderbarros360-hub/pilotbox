@@ -6,7 +6,7 @@ import type { FirebaseApp } from "firebase/app"
 import type { Auth, User } from "firebase/auth"
 import type { Firestore } from "firebase/firestore"
 
-export type CloudUser = { name: string; avatar: number; wallpaper?: string; acc?: string }
+export type CloudUser = { name: string; avatar: number; wallpaper?: string; acc?: string; settings?: Record<string, unknown>; library?: string[] }
 type Conn = { app: FirebaseApp; auth: Auth; db: Firestore; a: typeof import("firebase/auth"); f: typeof import("firebase/firestore") }
 
 let conf: Record<string, string> | null = null
@@ -164,3 +164,26 @@ export function passwordProblem(pw: string): string | null {
   return null
 }
 export const emailOk = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e.trim())
+
+/** dados da conta guardados na nuvem (para os trazer para esta box) */
+export async function loadCloud(profileId: string): Promise<CloudUser | null> {
+  const c = await connFor(profileId)
+  const user = c?.auth.currentUser
+  if (!c || !user || user.isAnonymous) return null
+  const snap = await c.f.getDoc(c.f.doc(c.db, "users", user.uid)).catch(() => null)
+  return (snap?.data() as CloudUser | undefined) ?? null
+}
+/** imagem de fundo própria na nuvem (fica num documento à parte, por ser maior) */
+export async function saveWallpaper(profileId: string, img: string) {
+  const c = await connFor(profileId)
+  const user = c?.auth.currentUser
+  if (!c || !user || user.isAnonymous || img.length > 900_000) return
+  await c.f.setDoc(c.f.doc(c.db, "users", user.uid, "data", "wallpaper"), { img, at: c.f.serverTimestamp() }).catch(() => {})
+}
+export async function loadWallpaper(profileId: string): Promise<string | null> {
+  const c = await connFor(profileId)
+  const user = c?.auth.currentUser
+  if (!c || !user || user.isAnonymous) return null
+  const snap = await c.f.getDoc(c.f.doc(c.db, "users", user.uid, "data", "wallpaper")).catch(() => null)
+  return (snap?.data()?.img as string | undefined) ?? null
+}

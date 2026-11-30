@@ -15,7 +15,7 @@ import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import * as account from "@/lib/account"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, epicBridge, markAppOpen, openInBox, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, epicBridge, markAppOpen, openInBox, storageBridge, type StorageInfo, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -169,6 +169,7 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
     name: "Armazenamento",
     icon: <HardDrive />,
     rows: [
+      { id: "storageWhere", label: "Onde guardar os jogos", kind: "action", hint: "Este PC ou um disco externo (como na PS5)" },
       { id: "manageGames", label: "Gerir jogos e apps instalados", kind: "action", hint: "Abre a biblioteca para desinstalar" },
       { id: "clearCache", label: "Limpar ficheiros temporários", kind: "action", hint: "Os jogos e os utilizadores não são apagados" },
     ],
@@ -545,6 +546,7 @@ export default function TvApp() {
       return
     }
     if (setCustom(who.id, parts.join(""))) {
+      if (who.uid) account.saveWallpaper(who.id, parts.join(""))
       r?.send({ t: "imgok" })
       sfx.join()
       toast("Imagem de fundo atualizada", "#19e3b1")
@@ -1058,6 +1060,7 @@ export default function TvApp() {
         createProfile(d?.name ?? su.email.split("@")[0].slice(0, 16), d?.avatar ?? 0, { id, ...patch })
         pickUser(profiles.get().findIndex((p) => p.id === id))
       }
+      applyCloud(su.forId ?? id, d)
       sfx.join()
       toast(`Bem-vindo de volta, ${d?.name ?? su.email}!`, "#19e3b1", <Check className="size-[2.2vh]" />)
       if (!r.verified) toast("Ainda não confirmaste o teu e-mail · vê a tua caixa de correio", "#ffb84d")
@@ -1122,6 +1125,24 @@ export default function TvApp() {
       { text: email0 },
     )
   }
+  // ---- nuvem da conta: definições, biblioteca e imagem de fundo seguem-te para qualquer box
+  async function applyCloud(pid: string, d: account.CloudUser | null | undefined) {
+    if (!d) return
+    if (d.settings) for (const [k, v] of Object.entries(d.settings)) if (k in settings.get()) setSetting(k as keyof ConsoleSettings, v as never)
+    if (d.library) for (const id of [...d.library].reverse()) if (byId(id)) addToLibrary(id)
+    if (d.wallpaper === "custom") {
+      const img = await account.loadWallpaper(pid)
+      if (img) setCustom(pid, img)
+    } else if (d.wallpaper) updateProfile(pid, { wallpaper: d.wallpaper })
+  }
+  const cloudT = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    const p = profiles.get().find((x) => x.id === current.get())
+    if (!p?.uid) return
+    if (cloudT.current) clearTimeout(cloudT.current)
+    cloudT.current = setTimeout(() => account.saveCloud(p.id, { settings: cfg as unknown as Record<string, unknown>, library: lib, wallpaper: p.wallpaper, name: p.name, avatar: p.avatar }), 1500)
+  }, [cfg, lib, meId, users]) // eslint-disable-line react-hooks/exhaustive-deps
+
   function accountMenu() {
     const who0 = me()
     if (!who0) return
@@ -1431,6 +1452,7 @@ export default function TvApp() {
     // conta Pilotbox sem "manter sessão": pede a palavra-passe outra vez (como na PS)
     if (p.uid && !ui.current.su.busy) {
       account.accountEmail(p.id).then((email) => {
+        if (email) account.loadCloud(p.id).then((d) => applyCloud(p.id, d))
         if (!email && ui.current.screen !== "signup") {
           toast("A sessão terminou · entra outra vez na tua conta", "#ffb84d")
           openAccountForm("in", p.id)
@@ -2569,6 +2591,9 @@ export default function TvApp() {
       case "account":
         accountMenu()
         break
+      case "storageWhere":
+        storageMenu()
+        break
       case "editUser":
         if (who) startNewUser(who.id)
         break
@@ -2635,7 +2660,49 @@ export default function TvApp() {
   }
 
   // ---------------------------------------------------------------- armazenamento
+  const [storeInfo, setStoreInfo] = useState<StorageInfo | null>(null)
+  async function storageMenu() {
+    const b = storageBridge()
+    if (!b) {
+      sfx.no()
+      return toast("Escolher o disco dos jogos só existe na Pilotbox para Windows (atualiza a app)", "#ffb84d")
+    }
+    const info = await b.info()
+    setStoreInfo(info)
+    const opts = info.drives.map((d) => ({ id: d.root, label: `${d.label} · ${fmtBytes(d.free)} livres${d.hasPilotbox ? " · tem jogos da Pilotbox" : ""}${info.path.startsWith(d.root) ? " ✓" : ""}` }))
+    openMenu("Onde guardar os jogos", `Agora: ${info.path}`, [...opts, { id: "pick", label: "Escolher outra pasta…" }], async (id) => {
+      let where = id
+      if (id === "pick") {
+        const p = await b.pick()
+        if (!p) return
+        where = p
+      }
+      toast("A preparar o armazenamento…", "#4dabff", <HardDrive className="size-[2.2vh]" />)
+      const res = await b.set(where)
+      if (!res.ok) return toast(res.error ?? "Não consegui usar esse disco", "#ff5d5d")
+      sfx.join()
+      toast(res.found ? `Armazenamento: ${res.path} · encontrei ${res.found} jogo(s) da Pilotbox!` : `Os jogos novos vão para ${res.path}`, "#19e3b1", <Check className="size-[2.2vh]" />)
+      loadPcGames()
+      loadEpic()
+      setStoreInfo(await b.info())
+      // jogos que ficaram no sítio antigo
+      const outside = epicRef.current.games.filter((g) => g.installed).length
+      if (outside)
+        openMenu("Mover os jogos?", "Queres passar os jogos que já instalaste para o armazenamento novo? Pode demorar.", [{ id: "move", label: "Mover os jogos agora" }], async () => {
+          toast("A mover os jogos… não desligues a Pilotbox", "#4dabff")
+          const n = await b.move()
+          toast(`${n} jogo(s) movido(s)`, "#19e3b1")
+          loadPcGames()
+          loadEpic()
+          setStoreInfo(await b.info())
+        })
+    })
+  }
   async function loadStorage() {
+    storageBridge()
+      ?.info()
+      .then(setStoreInfo)
+      .catch(() => {})
     const est = (await navigator.storage?.estimate?.().catch(() => null)) as (StorageEstimate & { usageDetails?: Record<string, number> }) | null
     let local = 0
     let wp = 0
@@ -2685,7 +2752,10 @@ export default function TvApp() {
     if (!f || !who) return
     try {
       const data = await shrinkImage(f)
-      if (setCustom(who.id, data)) toast("Imagem de fundo atualizada", "#19e3b1")
+      if (setCustom(who.id, data)) {
+        toast("Imagem de fundo atualizada", "#19e3b1")
+        if (who.uid) account.saveWallpaper(who.id, data)
+      }
       else toast("A imagem é grande demais para guardar", "#ff5d5d")
     } catch {
       toast("Não consegui abrir essa imagem", "#ff5d5d")
@@ -4081,6 +4151,13 @@ export default function TvApp() {
                     ))}
                   </div>
                   {storage.disk && <p className="mt-[1.4vh] text-[1.6vh] text-white/50">A Pilotbox ocupa {fmtBytes(storage.used)} deste espaço.</p>}
+                  {storeInfo && (
+                    <p className="mt-[1.2vh] text-[1.7vh] text-white/70">
+                      <HardDrive className="mr-[0.8vh] inline size-[2vh]" />
+                      Armazenamento da Pilotbox: <b className="text-white">{storeInfo.path}</b>
+                      {storeInfo.disk && <span className="text-white/55"> · {fmtBytes(storeInfo.disk.free)} livres</span>}
+                    </p>
+                  )}
                   {pcGames.some((g) => g.size) && (
                     <div className="mt-[1.8vh] border-t border-white/10 pt-[1.4vh]">
                       <p className="mb-[0.8vh] text-[1.8vh] font-bold text-white/80">Jogos instalados</p>

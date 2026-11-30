@@ -70,7 +70,13 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
       allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'avatar', 'wallpaper', 'acc', 'at']);
+        && request.resource.data.keys().hasOnly(['name', 'avatar', 'wallpaper', 'acc', 'settings', 'library', 'at']);
+      // ficheiros pequenos da conta (ex.: imagem de fundo)
+      match /data/{doc} {
+        allow read: if signedIn() && request.auth.uid == uid;
+        allow write: if signedIn() && request.auth.uid == uid && doc in ['wallpaper']
+          && request.resource.data.keys().hasOnly(['img', 'at']) && request.resource.data.img is string && request.resource.data.img.size() < 950000;
+      }
     }
 
     // quem está online (só o dono escreve; quem tem conta pode ver)
