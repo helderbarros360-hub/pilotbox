@@ -75,11 +75,11 @@ function parseSize(s: string) {
 }
 
 // loja
-const STORE_CATS = ["Destaques", "Jogos", "Na nuvem", "Multimédia"] as const
+const STORE_CATS = ["Destaques", "Jogos", "Na nuvem", "Apps"] as const
 // os jogos de PC (Steam) ficam escondidos até a loja do PC estar pronta
 const SHOWN = STORE.filter((x) => x.kind !== "pc")
 const storeList = (cat: number) =>
-  cat === 0 ? [...SHOWN].sort((a, b) => Number(b.ready) - Number(a.ready)) : cat === 1 ? SHOWN.filter((x) => x.kind === "game") : cat === 2 ? SHOWN.filter((x) => x.kind === "cloud" || (x.kind === "app" && !x.media)) : SHOWN.filter((x) => x.media)
+  cat === 0 ? [...SHOWN].sort((a, b) => Number(b.ready) - Number(a.ready)) : cat === 1 ? SHOWN.filter((x) => x.kind === "game") : cat === 2 ? SHOWN.filter((x) => x.kind === "cloud") : SHOWN.filter((x) => x.kind === "app")
 
 // definições
 type Row =
@@ -298,7 +298,7 @@ export default function TvApp() {
     nu: { editId: null as string | null, avatar: 0, name: "", zone: 0 as 0 | 1, key: 11, caps: false },
     // início
     tab: 0,
-    zone: "row" as "top" | "row" | "hero",
+    zone: "row" as "top" | "row" | "hero" | "apps",
     topF: 0,
     rowF: [1, 0],
     heroF: 0,
@@ -1266,25 +1266,45 @@ export default function TvApp() {
       ]
     return [...items.filter((x) => x.media).map((item) => ({ kind: "item" as const, item })), { kind: "apps" }]
   }
-  const TOP = ["Jogos", "Multimédia", "Amigos", "Definições", "Utilizador"]
+  // como na PlayStation: em cima só o início; as apps (YouTube, Spotify…) ficam numa prateleira por baixo
+  const TOP = ["Início", "", "Amigos", "Definições", "Utilizador"]
 
   function navHome(ps: Press[]) {
     const u = ui.current
     for (const p of ps) {
-      const tiles = homeTiles()
-      const f = clamp(u.rowF[u.tab], 0, tiles.length - 1)
+      u.tab = 0
+      const tiles = homeTiles(0)
+      const f = clamp(u.rowF[0], 0, tiles.length - 1)
       if (p.c) {
         open("pair")
         continue
       }
-      if (u.zone === "top") {
+      if (u.zone === "apps") {
+        const apps = homeTiles(1)
+        const af = clamp(u.rowF[1], 0, apps.length - 1)
         if (p.left || p.right) {
-          u.topF = clamp(u.topF + (p.right ? 1 : -1), 0, TOP.length - 1)
-          if (u.topF < 2) u.tab = u.topF
+          u.rowF[1] = clamp(af + (p.right ? 1 : -1), 0, apps.length - 1)
           sfx.tick()
           bump()
         }
-        if (p.down || (p.a && u.topF < 2)) {
+        if (p.up || p.b) {
+          u.zone = "row"
+          sfx.tick()
+          bump()
+        }
+        if (p.a) activateTile(apps[af])
+        if (p.start && apps[af]?.kind === "item") openItemMenu(apps[af])
+        continue
+      }
+      if (u.zone === "top") {
+        if (p.left || p.right) {
+          let n = clamp(u.topF + (p.right ? 1 : -1), 0, TOP.length - 1)
+          if (n === 1) n = p.right ? 2 : 0
+          u.topF = n
+          sfx.tick()
+          bump()
+        }
+        if (p.down || (p.a && u.topF === 0)) {
           u.zone = "row"
           sfx.tick()
           bump()
@@ -1305,13 +1325,13 @@ export default function TvApp() {
         }
         if (p.up || p.b) {
           u.zone = "top"
-          u.topF = u.tab
+          u.topF = 0
           sfx.tick()
           bump()
         }
+        // puxar para baixo: aparecem as apps
         if (p.down) {
-          u.zone = "hero"
-          u.heroF = 0
+          u.zone = "apps"
           sfx.tick()
           bump()
         }
@@ -1329,6 +1349,11 @@ export default function TvApp() {
       }
       if (p.up || p.b) {
         u.zone = "row"
+        sfx.tick()
+        bump()
+      }
+      if (p.down) {
+        u.zone = "apps"
         sfx.tick()
         bump()
       }
@@ -2901,12 +2926,15 @@ export default function TvApp() {
   let header: ReactNode = null
 
   if (u.screen === "home") {
-    const tiles = homeTiles()
-    const f = clamp(u.rowF[u.tab], 0, tiles.length - 1)
+    const tiles = homeTiles(0)
+    const f = clamp(u.rowF[0], 0, tiles.length - 1)
     const t = tiles[f]
+    const apps = homeTiles(1)
+    const af = clamp(u.rowF[1], 0, apps.length - 1)
+    const inApps = u.zone === "apps"
     header = (
       <div className="flex items-center gap-[3vh]">
-        {TOP.slice(0, 2).map((name, i) => (
+        {TOP.slice(0, 1).map((name, i) => (
           <button
             key={name}
             onClick={() => {
@@ -2949,8 +2977,8 @@ export default function TvApp() {
                 <div key={x.kind === "item" ? x.item.id : x.kind === "pc" ? x.game.id : x.kind} className="flex items-center gap-[2.4vh]">
                   <button
                     onClick={() => {
-                      if (u.rowF[u.tab] === i) activateTile(x)
-                      u.rowF[u.tab] = i
+                      if (u.rowF[0] === i && u.zone === "row") activateTile(x)
+                      u.rowF[0] = i
                       u.zone = "row"
                       bump()
                     }}
@@ -2971,7 +2999,7 @@ export default function TvApp() {
         </div>
 
         {t && (
-          <div key={tileLabel(t)} className="console-fade mt-[8vh] max-w-[80vh]">
+          <div key={tileLabel(t)} className="console-fade mt-[8vh] max-w-[80vh]" style={{ filter: inApps ? "brightness(.35)" : "none", transition: "filter .3s" }}>
             {t.kind === "item" ? (
               <>
                 <p className="flex items-center gap-[1vh] text-[1.8vh] font-semibold uppercase tracking-wider text-white/60">
@@ -3020,6 +3048,33 @@ export default function TvApp() {
             )}
           </div>
         )}
+
+        {/* prateleira das apps: puxa para baixo e aparecem */}
+        <div className={`fixed inset-x-0 bottom-0 z-10 px-[6vh] pb-[9vh] pt-[5vh] transition-all duration-300 ease-out ${inApps ? "translate-y-0 bg-gradient-to-t from-black/90 via-black/70 to-transparent" : "translate-y-[16vh]"}`}>
+          <p className={`mb-[1.6vh] text-[2.2vh] font-bold ${inApps ? "text-white" : "text-white/60"}`}>{inApps ? "Aplicações" : "▾ Aplicações"}</p>
+          <div className={`flex items-end gap-[2vh] transition-opacity duration-300 ${inApps ? "opacity-100" : "opacity-0"}`}>
+            {apps.map((x, i) => {
+              const on = inApps && i === af
+              return (
+                <button
+                  key={x.kind === "item" ? x.item.id : x.kind}
+                  onClick={() => {
+                    if (inApps && u.rowF[1] === i) activateTile(x)
+                    u.rowF[1] = i
+                    u.zone = "apps"
+                    bump()
+                  }}
+                  className="flex flex-col items-center gap-[1vh]"
+                >
+                  <span className={`relative block overflow-hidden rounded-[1.8vh] shadow-xl transition-all duration-200 ${on ? "h-[12vh] w-[21vh] ring-[0.5vh] ring-white" : "h-[9vh] w-[16vh] opacity-80"}`}>
+                    {x.kind === "item" ? <ItemArt it={x.item} /> : x.kind === "pc" ? null : <SpecialArt t={x.kind} />}
+                  </span>
+                  <span className={`text-[1.8vh] font-semibold ${on ? "text-white" : "text-white/55"}`}>{x.kind === "item" ? x.item.title : "Mais apps"}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
       </>
     )
     hints =
@@ -3028,7 +3083,13 @@ export default function TvApp() {
             ["a", "Escolher"],
             ["c", "Ligar comandos"],
           ]
-        : [
+        : inApps
+          ? [
+              ["a", "Abrir"],
+              ["start", "Opções"],
+              ["b", "Voltar aos jogos"],
+            ]
+          : [
             ["a", t?.kind === "item" ? actionLabel(t.item, true, false) : t?.kind === "pc" ? "Jogar" : "Abrir"],
             ["start", "Opções"],
             ["c", "Ligar comandos"],
