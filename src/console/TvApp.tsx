@@ -7,14 +7,14 @@ import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
-import { STORE, addToLibrary, download, gfnItems, library, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
+import { STORE, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
 import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, epicBridge, markAppOpen, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, epicBridge, markAppOpen, openInBox, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -34,7 +34,7 @@ const PC_MATCH: Record<string, RegExp> = { fortnite: /^fortnite$/i, rocketleague
 
 const COLORS = ["#ff5d5d", "#4dabff", "#5ee08a", "#ffb84d", "#c77dff", "#4de0d6", "#ff7ac6", "#e6e6e6"]
 const SAVER_AFTER = 120_000
-const byId = (id: string) => STORE.find((x) => x.id === id) ?? gfnItems.get().find((x) => x.id === id)
+const byId = (id: string) => STORE.find((x) => x.id === id) ?? gfnItems.get().find((x) => x.id === id) ?? pcItems.get().find((x) => x.id === id)
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
 
 // teclado no ecrã
@@ -75,7 +75,7 @@ function parseSize(s: string) {
 }
 
 // loja
-const STORE_CATS = ["Destaques", "Jogos", "Na nuvem", "Apps"] as const
+const STORE_CATS = ["Destaques", "Jogos", "Jogos de PC", "Na nuvem", "Apps"] as const
 // os jogos de PC (Steam) ficam escondidos até a loja do PC estar pronta
 const SHOWN = STORE.filter((x) => x.kind !== "pc")
 const storeList = (cat: number) =>
@@ -84,8 +84,10 @@ const storeList = (cat: number) =>
     : cat === 1
       ? SHOWN.filter((x) => x.kind === "game")
       : cat === 2
-        ? [...SHOWN.filter((x) => x.kind === "cloud"), ...gfnItems.get()]
-        : SHOWN.filter((x) => x.kind === "app")
+        ? pcItems.get()
+        : cat === 3
+          ? [...SHOWN.filter((x) => x.kind === "cloud"), ...gfnItems.get()]
+          : SHOWN.filter((x) => x.kind === "app")
 
 // definições
 type Row =
@@ -264,6 +266,7 @@ export default function TvApp() {
   const cfg = useStore(settings)
   const lib = useStore(library)
   useStore(gfnItems) // a loja redesenha quando chega a lista do GeForce NOW
+  useStore(pcItems)
   useEffect(() => {
     refreshGfn()
   }, [])
@@ -1383,7 +1386,7 @@ export default function TvApp() {
   function activateTile(t: Tile | undefined) {
     if (!t) return
     if (t.kind === "store") return openStore(0)
-    if (t.kind === "apps") return openStore(3)
+    if (t.kind === "apps") return openStore(4)
     if (t.kind === "library") {
       ui.current.libF = 0
       ui.current.back = "home"
@@ -1549,6 +1552,96 @@ export default function TvApp() {
     }
   }
 
+  // ================================================================ Jogos de PC (Steam + Epic juntos)
+  const [pcSrc, setPcSrc] = useState<{ steam: { appid: number; title: string; cover: string }[]; weekly: { title: string; slug: string; cover: string; now: boolean }[] }>({ steam: [], weekly: [] })
+  useEffect(() => {
+    fetch("/api/steam/free")
+      .then((r) => r.json())
+      .then((d) => setPcSrc((x) => ({ ...x, steam: d.items ?? [] })))
+      .catch(() => {})
+    fetch("/api/epic/free")
+      .then((r) => r.json())
+      .then((d) => setPcSrc((x) => ({ ...x, weekly: (d.items ?? []).filter((i: { now: boolean }) => i.now) })))
+      .catch(() => {})
+    // se já entraste na Epic neste PC, carrega os teus jogos em segundo plano
+    epicBridge()
+      ?.status()
+      .then((st) => {
+        if (st.ready && st.user) loadEpic()
+      })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const gfnList = useStore(gfnItems)
+  useEffect(() => {
+    const owned = epic.games.map((g) => pcItem("epic", { title: g.title, cover: g.image, app: g.app, owned: true }))
+    const weekly = pcSrc.weekly.map((w) => pcItem("epic", { title: w.title, cover: w.cover, slug: w.slug, free: true }))
+    // jogos grátis da Epic (lista do GeForce NOW): para os teres, "obténs" na loja da Epic
+    const epicF2P = gfnList.filter((x) => x.sub.includes("Grátis") && x.sub.endsWith("Epic")).map((x) => pcItem("epic", { title: x.title, cover: x.cover, free: true }))
+    const steam = pcSrc.steam.map((g) => pcItem("steam", { title: g.title, cover: g.cover, appid: g.appid, free: true }))
+    const steamMine = pcGames.filter((g) => g.source === "steam" && g.appid).map((g) => pcItem("steam", { title: g.title, cover: g.image, appid: g.appid, owned: true }))
+    pcItems.set(mergePc([owned, steamMine, weekly, steam, epicF2P]))
+  }, [epic.games, pcSrc, gfnList, pcGames])
+
+  /** estado de um jogo de PC: instalado / a descarregar / por descarregar */
+  function pcState(it: Item): { installed: boolean; p?: number } {
+    const pc = it.pc!
+    if (pc.src === "steam") {
+      const g = pcRef.current.find((x) => x.id === `steam:${pc.appid}`)
+      return { installed: !!g && g.progress === undefined, p: g?.progress }
+    }
+    const g = pc.app ? epicRef.current.games.find((x) => x.app === pc.app) : undefined
+    return { installed: !!g?.installed, p: pc.app ? epicProg.current[pc.app] : undefined }
+  }
+  function pcLabel(it: Item) {
+    const st = pcState(it)
+    if (st.p !== undefined) return `A descarregar ${Math.round(st.p * 100)}%`
+    if (st.installed) return "Jogar"
+    if (it.pc!.src === "epic" && !it.pc!.owned) return "Obter grátis"
+    return "Descarregar"
+  }
+  async function activatePc(it: Item) {
+    const pc = it.pc!
+    if (nativePlatform() !== "desktop") {
+      sfx.no()
+      return toast("Jogos de PC descarregam-se na Pilotbox para Windows · aqui podes jogar na nuvem (Na nuvem)", "#ffb84d")
+    }
+    const st = pcState(it)
+    if (st.p !== undefined) return toast(`${it.title} está a descarregar…`)
+    if (pc.src === "steam") {
+      if (!(await getLaunchers()).steam) {
+        toast("Para jogos do Steam, a Pilotbox precisa do Steam neste PC (fica escondido). Vou instalá-lo.", "#4dabff")
+        const steamItem = byId("steam")
+        if (steamItem) installLauncherOnPc(steamItem)
+        return
+      }
+      sfx.select()
+      if (st.installed) {
+        toast(`A abrir ${it.title}… quando saíres do jogo, voltas à Pilotbox`, "#19e3b1", <Gamepad2 className="size-[2.2vh]" />)
+        return void launchPcGame({ id: `steam:${pc.appid}`, title: it.title, source: "steam", launch: `steam://rungameid/${pc.appid}` })
+      }
+      toast(`A descarregar ${it.title}… confirma no Steam (só da primeira vez). Quando acabar, aparece no início.`, "#4dabff", <Download className="size-[2.2vh]" />)
+      return void launchPcGame({ id: `steam:${pc.appid}`, title: it.title, source: "steam", launch: `steam://install/${pc.appid}` })
+    }
+    // Epic
+    const e = epicBridge()
+    if (!e) return toast("Atualiza a app da Pilotbox para descarregar jogos da Epic", "#ffb84d")
+    const status = await e.status()
+    if (!status.ready || !status.user) {
+      toast("Primeiro entra na tua conta Epic Games (uma vez)", "#4dabff")
+      return openEpic()
+    }
+    const mine = pc.app ? epicRef.current.games.find((g) => g.app === pc.app) : epicRef.current.games.find((g) => g.title.toLowerCase() === it.title.toLowerCase())
+    if (mine) return epicAction(mine)
+    // ainda não é teu: obtém-no na loja da Epic (dentro da box); quando fechares, a lista atualiza
+    sfx.select()
+    toast(`Carrega em "Obter" na página da Epic · depois volta (botão do meio) e descarrega`, "#4dabff")
+    const url = pc.slug ? `https://store.epicgames.com/pt-PT/p/${pc.slug}` : `https://store.epicgames.com/pt-PT/browse?q=${encodeURIComponent(it.title)}&sortBy=relevancy&sortDir=DESC&count=40`
+    const off = onFullAppClosed(() => {
+      off()
+      loadEpic()
+    })
+    openInBox(url, "epic")
+  }
+
   const isLauncher = (it: Item) => it.id === "steam" || it.id === "epic"
   // ✕ = abre a loja DENTRO da box
   function activateLauncher(it: Item) {
@@ -1587,6 +1680,7 @@ export default function TvApp() {
     const have = library.get().includes(it.id)
     if (!it.ready) return sfx.no()
     if (isLauncher(it)) return activateLauncher(it)
+    if (it.kind === "pc" && it.pc) return void activatePc(it)
     if (it.kind === "game") {
       if (have) {
         touch(it.id)
@@ -3282,7 +3376,7 @@ export default function TvApp() {
                 <Users className="mr-[0.6vh] inline size-[2vh]" />
                 {it.players}
               </span>
-              <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">{it.kind === "game" ? `Tamanho: ${it.size}` : it.kind === "cloud" ? "Corre na nuvem" : "Aplicação web"}</span>
+              <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">{it.kind === "game" ? `Tamanho: ${it.size}` : it.kind === "cloud" ? "Corre na nuvem" : it.kind === "pc" ? "Descarrega para este PC" : "Aplicação web"}</span>
               <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">Grátis</span>
               {it.needsPad && (
                 <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">
@@ -3295,7 +3389,7 @@ export default function TvApp() {
               <button onClick={() => activate(it)} className={`relative overflow-hidden rounded-full px-[6vh] py-[2vh] text-[2.8vh] font-extrabold ${!it.ready ? "bg-white/10 text-white/50" : "bg-white text-black"}`}>
                 {downloading && <span className="absolute inset-y-0 left-0 bg-mint/60" style={{ width: `${dl!.p * 100}%` }} />}
                 <span className="relative">
-                  {downloading ? `A descarregar ${Math.round(dl!.p * 100)}%` : have && it.kind === "game" ? "Jogar" : actionLabel(it, have, false)}
+                  {it.pc ? pcLabel(it) : downloading ? `A descarregar ${Math.round(dl!.p * 100)}%` : have && it.kind === "game" ? "Jogar" : actionLabel(it, have, false)}
                 </span>
               </button>
               {have && <span className="flex items-center gap-[0.8vh] text-[2vh] text-mint">
@@ -3309,7 +3403,7 @@ export default function TvApp() {
         </div>
       )
       hints = [
-        ["a", it.ready ? (have && it.kind === "game" ? "Jogar" : actionLabel(it, have, downloading)) : "Brevemente"],
+        ["a", it.pc ? pcLabel(it) : it.ready ? (have && it.kind === "game" ? "Jogar" : actionLabel(it, have, downloading)) : "Brevemente"],
         ["b", "Voltar"],
       ]
     } else {
@@ -3333,7 +3427,7 @@ export default function TvApp() {
                 <span className={`relative block aspect-[16/10] overflow-hidden rounded-[2vh] ${on ? "ring-[0.5vh] ring-white" : ""}`}>
                   <ItemArt it={it} />
                   <span className="absolute left-[1.2vh] top-[1.2vh] flex gap-[0.6vh]">
-                    {it.kind !== "game" && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">{it.kind === "cloud" ? "☁ Nuvem" : "App"}</span>}
+                    {it.kind !== "game" && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">{it.kind === "cloud" ? "☁ Nuvem" : it.kind === "pc" ? (pcState(it).installed ? "✓ Instalado" : it.pc?.owned ? "Teu" : "PC") : "App"}</span>}
                     {have && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">✓ {it.kind === "game" ? "Instalado" : "Adicionado"}</span>}
                     {!it.ready && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">Brevemente</span>}
                   </span>
@@ -3344,7 +3438,7 @@ export default function TvApp() {
                   )}
                 </span>
                 <span className="mt-[1vh] block text-[2.2vh] font-bold">{it.title}</span>
-                <span className="block text-[1.6vh] text-white/55">{it.ready ? (it.kind === "game" ? `Grátis · ${it.size}` : "Grátis") : "Brevemente"}</span>
+                <span className="block text-[1.6vh] text-white/55">{it.pc ? (pcState(it).p !== undefined ? pcLabel(it) : it.pc.owned ? "Na tua conta" : "Grátis") : it.ready ? (it.kind === "game" ? `Grátis · ${it.size}` : "Grátis") : "Brevemente"}</span>
               </button>
             )
           })}

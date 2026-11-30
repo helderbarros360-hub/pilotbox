@@ -23,6 +23,7 @@ export default {
     if (url.pathname.startsWith("/api/yt/")) return youtube(url, env)
     if (url.pathname === "/api/epic/free") return epicFree()
     if (url.pathname === "/api/gfn/games") return gfnGames()
+    if (url.pathname === "/api/steam/free") return steamFree()
     const res = await env.ASSETS.fetch(request)
     if (res.status === 404 && request.method === "GET" && !url.pathname.includes(".")) return env.ASSETS.fetch(new Request(new URL("/", url), request))
     return res
@@ -159,6 +160,29 @@ async function gfnGames() {
   } catch {
     items = []
   }
+  const res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=43200" } })
+  if (items.length) await cache.put(key, res.clone())
+  return res
+}
+
+// ---------------------------------------------------------------- jogos grátis mais jogados do Steam
+async function steamFree() {
+  const cache = caches.default
+  const key = new Request("https://pilotbox.cache/steam-free-v1")
+  const hit = await cache.match(key)
+  if (hit) return hit
+  const items = []
+  try {
+    for (const start of [0, 100]) {
+      const r = await fetch(`https://store.steampowered.com/search/results/?tags=113&category1=998&filter=topsellers&json=1&count=100&start=${start}&cc=PT&l=portuguese`)
+      const d = await r.json()
+      for (const it of d.items || []) {
+        const appid = Number(/apps\/(\d+)\//.exec(it.logo || "")?.[1])
+        if (!appid || items.some((x) => x.appid === appid)) continue
+        items.push({ appid, title: String(it.name).replace(/[®™]/g, "").trim(), cover: String(it.logo || "").replace(/capsule_sm_120\.jpg.*$/, "header.jpg") })
+      }
+    }
+  } catch {}
   const res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=43200" } })
   if (items.length) await cache.put(key, res.clone())
   return res

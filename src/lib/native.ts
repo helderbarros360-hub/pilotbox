@@ -39,7 +39,7 @@ declare global {
 }
 
 /** jogo instalado no PC (Steam ou Epic), encontrado pela app de computador */
-export type PcGame = { id: string; title: string; source: "steam" | "epic"; launch: string; image?: string }
+export type PcGame = { id: string; title: string; source: "steam" | "epic"; launch: string; image?: string; appid?: number; app?: string; size?: number; progress?: number }
 
 export async function getPcGames(): Promise<PcGame[]> {
   try {
@@ -214,4 +214,13 @@ export const epicBridge = () => window.pilotboxNative?.epic
 export function markAppOpen(open = true) {
   wire()
   appOpen = open
+}
+
+/** abre uma página dentro da box (por cima do menu), na app de computador */
+export async function openInBox(url: string, kind = "page"): Promise<boolean> {
+  if (nativePlatform() !== "desktop") return false
+  wire()
+  appOpen = true
+  await window.pilotboxNative!.openApp(url, kind)
+  return true
 }

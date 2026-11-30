@@ -386,6 +386,15 @@ function startUpdates() {
 
 app.whenReady().then(() => {
   startUpdates()
+  // o Steam fica a correr escondido (sem janela), para os jogos do Steam abrirem direto a partir da box
+  if (process.platform === "win32") {
+    const steamExe = LAUNCHERS.steam.exe.find((f) => f.endsWith(".exe") && fs.existsSync(f))
+    if (steamExe) {
+      try {
+        spawn(steamExe, ["-silent"], { detached: true, stdio: "ignore" }).unref()
+      } catch {}
+    }
+  }
   epic.setup({ getBox: () => box, openView: (u, k, onClosed) => openApp(u, k, onClosed), closeView: () => closeApp() })
   // só as permissões de que a box precisa (ecrã inteiro, manter o ecrã ligado)
   const allow = ["fullscreen", "screen-wake-lock", "clipboard-sanitized-write"]

@@ -21,6 +21,7 @@ export type Item = {
   epicApp?: string // nome interno do jogo na Epic (para saber se está instalado)
   tags?: string
   cover?: string // capa oficial do jogo
+  pc?: { src: "steam" | "epic"; appid?: number; app?: string; owned?: boolean; slug?: string } // jogo de PC (descarrega para este computador)
 }
 
 // logótipo oficial de um site (serviço de ícones da Google, que vai buscar o ícone ao próprio site)
@@ -228,4 +229,38 @@ export async function refreshGfn() {
     } catch {}
     gfnItems.set(keep.map(gfnItem))
   } catch {}
+}
+
+// ---- jogos de PC (Steam + Epic) juntos numa só lista da Pilotbox Store
+export const pcItems = createStore<Item[]>([])
+const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "")
+export function pcItem(src: "steam" | "epic", o: { title: string; cover?: string; appid?: number; app?: string; owned?: boolean; slug?: string; free?: boolean }): Item {
+  const hue = [...o.title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
+  return {
+    id: src === "steam" ? `pcs-${o.appid}` : `pce-${o.app ?? norm(o.title)}`,
+    title: o.title,
+    kind: "pc",
+    ready: true,
+    sub: o.owned ? "Na tua conta · Jogo de PC" : o.free ? "Grátis · Jogo de PC" : "Jogo de PC",
+    desc: o.owned
+      ? "Já é teu. Descarrega para este PC e joga a partir da Pilotbox, com o comando."
+      : "Grátis. Descarrega para este PC e joga a partir da Pilotbox, com o comando. Quando acabar de descarregar, aparece no início.",
+    players: "PC",
+    size: "PC",
+    bg: `linear-gradient(135deg,hsl(${hue} 65% 40%),hsl(${(hue + 40) % 360} 60% 14%))`,
+    icon: "🎮",
+    cover: o.cover,
+    needsPad: false,
+    pc: { src, appid: o.appid, app: o.app, owned: o.owned, slug: o.slug },
+  }
+}
+/** junta as listas e tira repetidos (o mesmo jogo no Steam e na Epic: fica o que já é teu, senão a Epic) */
+export function mergePc(lists: Item[][]) {
+  const out = new Map<string, Item>()
+  for (const it of lists.flat()) {
+    const k = norm(it.title)
+    const prev = out.get(k)
+    if (!prev || (!prev.pc?.owned && it.pc?.owned)) out.set(k, it)
+  }
+  return [...out.values()].sort((a, b) => Number(!!b.pc?.owned) - Number(!!a.pc?.owned) || a.title.localeCompare(b.title))
 }
