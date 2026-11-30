@@ -15,7 +15,13 @@ export type Item = {
   url?: string
   needsPad?: boolean
   media?: boolean // aparece no separador "Multimédia"
+  logo?: string // logótipo oficial (carregado do próprio serviço)
+  cover?: string // capa oficial do jogo
 }
+
+// logótipo oficial de um site (serviço de ícones da Google, que vai buscar o ícone ao próprio site)
+export const siteLogo = (domain: string) => `https://www.google.com/s2/favicons?domain=${domain}&sz=256`
+export const steamCover = (appid: number) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`
 
 export const STORE: Item[] = [
   {
@@ -34,7 +40,7 @@ export const STORE: Item[] = [
   { id: "tanques", title: "Tanques", kind: "game", ready: true, sub: "Ação · 2 a 8 jogadores", desc: "Batalha de tanques numa arena com obstáculos, equipa contra equipa. As balas fazem ricochete! A primeira equipa a 10 pontos ganha.", players: "2–8 jogadores", size: "10 KB", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
   { id: "desenhar", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
   {
-    id: "fortnite",
+    id: "fortnite", logo: siteLogo("fortnite.com"),
     title: "Fortnite",
     kind: "cloud",
     ready: true,
@@ -48,7 +54,7 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   {
-    id: "rocketleague",
+    id: "rocketleague", cover: steamCover(252950), logo: siteLogo("rocketleague.com"),
     title: "Rocket League",
     kind: "cloud",
     ready: true,
@@ -62,7 +68,7 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   {
-    id: "xbox",
+    id: "xbox", logo: siteLogo("xbox.com"),
     title: "Xbox Cloud Gaming",
     kind: "app",
     ready: true,
@@ -76,7 +82,7 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   {
-    id: "gfn",
+    id: "gfn", logo: siteLogo("nvidia.com"),
     title: "GeForce NOW",
     kind: "app",
     ready: true,
@@ -89,9 +95,9 @@ export const STORE: Item[] = [
     url: "https://play.geforcenow.com",
     needsPad: true,
   },
-  { id: "youtube", title: "YouTube", kind: "app", media: true, ready: true, sub: "Vídeos na TV", desc: "Pesquisa e vê qualquer vídeo, os vídeos em alta e os teus canais, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#ff0033,#6b0015)", icon: "▶️", url: "https://www.youtube.com/tv" },
-  { id: "twitch", title: "Twitch", kind: "app", media: true, ready: true, sub: "Diretos de jogos", desc: "Diretos dos teus streamers preferidos, dentro da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#9146ff,#2b0d66)", icon: "📺", url: "https://www.twitch.tv" },
-  { id: "spotify", title: "Spotify", kind: "app", media: true, ready: true, sub: "Música enquanto jogas", desc: "Ouve as playlists mais populares enquanto jogas, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#1db954,#0b3d1c)", icon: "🎵", url: "https://open.spotify.com" },
+  { id: "youtube", logo: siteLogo("youtube.com"), title: "YouTube", kind: "app", media: true, ready: true, sub: "Vídeos na TV", desc: "Pesquisa e vê qualquer vídeo, os vídeos em alta e os teus canais, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#ff0033,#6b0015)", icon: "▶️", url: "https://www.youtube.com/tv" },
+  { id: "twitch", logo: siteLogo("twitch.tv"), title: "Twitch", kind: "app", media: true, ready: true, sub: "Diretos de jogos", desc: "Diretos dos teus streamers preferidos, dentro da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#9146ff,#2b0d66)", icon: "📺", url: "https://www.twitch.tv" },
+  { id: "spotify", logo: siteLogo("spotify.com"), title: "Spotify", kind: "app", media: true, ready: true, sub: "Música enquanto jogas", desc: "Ouve as playlists mais populares enquanto jogas, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#1db954,#0b3d1c)", icon: "🎵", url: "https://open.spotify.com" },
 ]
 
 const KEY = "playbox:library"

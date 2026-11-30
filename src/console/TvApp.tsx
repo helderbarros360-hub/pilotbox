@@ -7,7 +7,7 @@ import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
-import { STORE, addToLibrary, download, library, removeFromLibrary, touch, type Item } from "./library"
+import { STORE, addToLibrary, download, library, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
 import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
@@ -197,20 +197,37 @@ function Avatar({ i, size = 6, ring = false }: { i: number; size?: number; ring?
   )
 }
 function ItemArt({ it, big = false }: { it: Item; big?: boolean }) {
+  // imagens oficiais quando existem; se não carregarem, fica o ícone por baixo
+  const hide = (e: React.SyntheticEvent<HTMLImageElement>) => ((e.target as HTMLImageElement).style.display = "none")
   return (
     <span className="absolute inset-0 overflow-hidden" style={{ background: it.bg }}>
       <span className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(255,255,255,.25),transparent_55%)]" />
       <span className={`absolute ${big ? "right-[6%] top-1/2 -translate-y-1/2 text-[40vh] opacity-90" : "inset-0 grid place-items-center text-[6.5vh]"} drop-shadow-2xl`}>{it.icon}</span>
+      {it.logo && !it.cover && (
+        <span className={`absolute ${big ? "right-[8%] top-1/2 size-[42vh] -translate-y-1/2" : "inset-0 m-auto size-[58%]"} grid place-items-center`} style={{ background: it.bg }}>
+          <img src={it.logo} alt="" className="h-full w-full object-contain drop-shadow-2xl" onError={(e) => (((e.target as HTMLImageElement).parentElement as HTMLElement).style.display = "none")} />
+        </span>
+      )}
+      {it.cover && <img src={it.cover} alt="" className={`absolute inset-0 h-full w-full object-cover ${big ? "opacity-90" : ""}`} onError={hide} />}
     </span>
   )
 }
+// imagens oficiais de jogos conhecidos que estejam instalados sem capa (ex.: pela Epic)
+const KNOWN_ART: [RegExp, { cover?: string; logo?: string }][] = [
+  [/rocket league/i, { cover: steamCover(252950) }],
+  [/^fortnite$/i, { logo: siteLogo("fortnite.com") }],
+  [/fall guys/i, { cover: steamCover(1097150) }],
+]
 function PcArt({ g, big = false }: { g: PcGame; big?: boolean }) {
+  const known = KNOWN_ART.find(([r]) => r.test(g.title))?.[1]
+  const cover = g.image ?? known?.cover
+  const logo = !cover ? known?.logo : undefined
   const hue = [...g.title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
   return (
     <span className="absolute inset-0 overflow-hidden" style={{ background: `linear-gradient(135deg,hsl(${hue} 70% 42%),hsl(${(hue + 40) % 360} 60% 16%))` }}>
       {!big && <span className="absolute inset-0 grid place-items-center px-[1vh] text-center text-[2vh] font-black leading-tight text-white drop-shadow-lg">{g.title}</span>}
-      {g.image && <img src={g.image} alt="" className={`absolute inset-0 h-full w-full object-cover ${big ? "opacity-90" : ""}`} onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />}
-      <span className="absolute bottom-[0.6vh] right-[0.6vh] rounded-[0.6vh] bg-black/60 px-[0.6vh] py-[0.2vh] text-[1.2vh] font-bold uppercase">{g.source === "steam" ? "Steam" : "Epic"}</span>
+      {logo && <img src={logo} alt="" className={`absolute inset-0 m-auto object-contain drop-shadow-2xl ${big ? "right-[8%] left-auto size-[42vh]" : "size-[58%]"}`} onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />}
+      {cover && <img src={cover} alt="" className={`absolute inset-0 h-full w-full object-cover ${big ? "opacity-90" : ""}`} onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />}
     </span>
   )
 }
@@ -1443,7 +1460,7 @@ export default function TvApp() {
 
   function playPc(g: PcGame) {
     sfx.select()
-    toast(`A abrir ${g.title} pelo ${g.source === "steam" ? "Steam" : "Epic Games"}… quando saíres do jogo, voltas à Pilotbox`, "#19e3b1", <Gamepad2 className="size-[2.2vh]" />)
+    toast(`A abrir ${g.title}… quando saíres do jogo, voltas à Pilotbox`, "#19e3b1", <Gamepad2 className="size-[2.2vh]" />)
     launchPcGame(g).then((ok) => ok || toast("Não consegui abrir o jogo", "#ff5d5d"))
   }
 
@@ -2602,10 +2619,10 @@ export default function TvApp() {
             ) : t.kind === "pc" ? (
               <>
                 <p className="flex items-center gap-[1vh] text-[1.8vh] font-semibold uppercase tracking-wider text-white/60">
-                  <Gamepad2 className="size-[2vh]" /> Instalado neste PC · {t.game.source === "steam" ? "Steam" : "Epic Games"}
+                  <Gamepad2 className="size-[2vh]" /> Instalado neste PC
                 </p>
                 <p className="mt-[1vh] text-[8vh] font-black leading-[0.95] drop-shadow-2xl">{t.game.title}</p>
-                <p className="mt-[2vh] max-w-[70vh] text-[2.1vh] leading-relaxed text-white/80">Abre pelo {t.game.source === "steam" ? "Steam" : "Epic Games"}. Quando saíres do jogo, voltas à Pilotbox.</p>
+                <p className="mt-[2vh] max-w-[70vh] text-[2.1vh] leading-relaxed text-white/80">Quando saíres do jogo, voltas à Pilotbox.</p>
               </>
             ) : (
               <>
