@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Playbox: a TV e os telemóveis encontram-se aqui (não é preciso conta)
+    // ---- a TV e os telemóveis encontram-se aqui (não é preciso conta)
     match /consoles/{code} {
       allow get: if true;
       allow create: if code.matches('^[A-Z0-9]{5}$') && request.resource.data.keys().hasOnly(['at']);
@@ -11,6 +11,66 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['name', 'offer', 'answer', 'at', 'relay', 'pad', 'padAt', 'down', 'downAt']);
         allow delete: if true;
       }
+    }
+
+    // ---- amigos (cada aparelho tem uma conta anónima; cada utilizador da box tem um ID online)
+    function signedIn() { return request.auth != null; }
+    function owns(acc) {
+      return signedIn() && exists(/databases/$(database)/documents/accounts/$(acc))
+        && get(/databases/$(database)/documents/accounts/$(acc)).data.owner == request.auth.uid;
+    }
+    function friendDoc(a, b) { return /databases/$(database)/documents/accounts/$(a)/friends/$(b); }
+    function areFriends(a, b) { return exists(friendDoc(a, b)) && get(friendDoc(a, b)).data.s == 'ok'; }
+
+    // ID online único (minúsculas)
+    match /handles/{h} {
+      allow get: if signedIn();
+      allow create: if signedIn() && h.matches('^[a-z0-9_]{3,16}$')
+        && request.resource.data.keys().hasOnly(['acc', 'owner'])
+        && request.resource.data.owner == request.auth.uid
+        && getAfter(/databases/$(database)/documents/accounts/$(request.resource.data.acc)).data.owner == request.auth.uid;
+    }
+
+    match /accounts/{acc} {
+      allow get: if signedIn();
+      allow create: if signedIn() && acc.matches('^[a-z0-9]{6,16}$')
+        && request.resource.data.keys().hasOnly(['owner', 'name', 'avatar', 'createdAt'])
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() <= 16;
+      allow update: if signedIn() && resource.data.owner == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['avatar']);
+
+      // pedidos de amizade e amigos
+      //   s = "out" (eu pedi), "in" (pediram-me), "ok" (amigos)
+      match /friends/{other} {
+        allow read: if owns(acc);
+        allow delete: if owns(acc) || owns(other);
+        allow create, update: if request.resource.data.keys().hasOnly(['s', 'name', 'avatar', 'at'])
+          && other != acc
+          && (
+            // eu, na minha lista: peço, ou aceito um pedido que me fizeram
+            (owns(acc) && (request.resource.data.s == 'out'
+              || (request.resource.data.s == 'ok' && exists(friendDoc(other, acc)) && get(friendDoc(other, acc)).data.s in ['out', 'ok']))))
+            // o outro, na minha lista: deixa o pedido, ou confirma que aceitou o meu
+            || (owns(other) && (request.resource.data.s == 'in'
+              || (request.resource.data.s == 'ok' && exists(friendDoc(acc, other)) && get(friendDoc(acc, other)).data.s == 'out')))
+          );
+      }
+
+      // convites para jogar (só entre amigos)
+      match /invites/{from} {
+        allow read, delete: if owns(acc);
+        allow create, update: if owns(from) && areFriends(acc, from)
+          && request.resource.data.keys().hasOnly(['name', 'avatar', 'code', 'game', 'gameTitle', 'at'])
+          && request.resource.data.code is string && request.resource.data.code.size() == 5;
+      }
+    }
+
+    // quem está online (só o dono escreve; quem tem conta pode ver)
+    match /presence/{acc} {
+      allow get: if signedIn();
+      allow write: if owns(acc) && request.resource.data.owner == request.auth.uid
+        && request.resource.data.keys().hasOnly(['owner', 'state', 'game', 'gameTitle', 'box', 'joinable', 'at']);
     }
   }
 }

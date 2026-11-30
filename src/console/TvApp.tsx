@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
-import { Bluetooth, Cable, Check, Cloud, Download, Gamepad2, Globe, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { Bell, Bluetooth, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
 import { BUTTONS, EMPTY_PAD, PhoneLink, TvHost, clearKeys, fixPad, isLocal, type OnlinePlayer, type ToPhone, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
 import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
@@ -12,15 +12,19 @@ import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCus
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
+import * as social from "@/lib/social"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
 import { FULL_APPS, getPcGames, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
 type SyncMsg = Extract<ToPhone, { t: "sync" }>
+type KbPurpose = "yt" | "join" | "handle" | "add"
+const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: "Código da box do teu amigo", handle: "Escolhe o teu ID online", add: "ID online do teu amigo" }
+const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
-type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "lobby" | "game" | "end"
-type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online"
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "lobby" | "game" | "end"
+type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
 type Video = { id: string; title: string; channel: string; channelId: string; thumb: string; published: string; live: boolean; duration: string; views?: number }
@@ -72,8 +76,10 @@ function parseSize(s: string) {
 
 // loja
 const STORE_CATS = ["Destaques", "Jogos", "Na nuvem", "Multimédia"] as const
+// os jogos de PC (Steam) ficam escondidos até a loja do PC estar pronta
+const SHOWN = STORE.filter((x) => x.kind !== "pc")
 const storeList = (cat: number) =>
-  cat === 0 ? [...STORE].sort((a, b) => Number(b.ready) - Number(a.ready)) : cat === 1 ? STORE.filter((x) => x.kind === "game") : cat === 2 ? STORE.filter((x) => x.kind === "cloud" || (x.kind === "app" && !x.media)) : STORE.filter((x) => x.media)
+  cat === 0 ? [...SHOWN].sort((a, b) => Number(b.ready) - Number(a.ready)) : cat === 1 ? SHOWN.filter((x) => x.kind === "game") : cat === 2 ? SHOWN.filter((x) => x.kind === "cloud" || (x.kind === "app" && !x.media)) : SHOWN.filter((x) => x.media)
 
 // definições
 type Row =
@@ -154,7 +160,8 @@ const QUICK = [
   { id: "library", label: "Biblioteca", icon: <Library /> },
   { id: "store", label: "Loja", icon: <ShoppingBag /> },
   { id: "pair", label: "Comandos", icon: <Gamepad2 /> },
-  { id: "users", label: "Utilizador", icon: <Users /> },
+  { id: "friends", label: "Amigos", icon: <Users /> },
+  { id: "users", label: "Utilizador", icon: <UserPlus /> },
   { id: "settings", label: "Definições", icon: <Settings2 /> },
   { id: "off", label: "Desligar", icon: <Power /> },
 ] as const
@@ -168,7 +175,7 @@ function actionLabel(it: Item, have: boolean, dl: boolean) {
 }
 
 // ============================================================================ peças de interface
-const GLYPH: Record<string, [string, string]> = { a: ["✕", "#8fb4ff"], b: ["○", "#ff7a7a"], c: ["□", "#ff9be0"], d: ["△", "#5ee8b0"], start: ["☰", "#fff"], home: ["⌂", "#fff"] }
+const GLYPH: Record<string, [string, string]> = { a: ["✕", "#8fb4ff"], b: ["○", "#ff7a7a"], c: ["□", "#ff9be0"], d: ["△", "#5ee8b0"], start: ["☰", "#fff"], home: ["⌂", "#fff"], l1: ["L1", "#fff"] }
 function G({ k }: { k: keyof typeof GLYPH }) {
   const [s, c] = GLYPH[k]
   return (
@@ -253,6 +260,12 @@ export default function TvApp() {
   const users = useStore(profiles)
   const meId = useStore(current)
   const customs = useStore(customWallpaper)
+  const myAcc = useStore(social.myAccount)
+  const socialSt = useStore(social.socialState)
+  const fl = useStore(social.friends)
+  const invs = useStore(social.invites)
+  const onlineCount = fl.filter((x) => x.s === "ok" && social.isOnline(x.presence)).length
+  const pendingIn = fl.filter((x) => x.s === "in").length + invs.length
   const [players, setPlayers] = useState<Player[]>([])
   const [qr, setQr] = useState("")
   const [net, setNet] = useState<"starting" | "ready" | "error">("starting")
@@ -298,7 +311,12 @@ export default function TvApp() {
     // YouTube
     yt: { tab: 1, zone: "grid" as "tabs" | "grid" | "player", f: 0, items: [] as Video[], next: "", loading: false, error: "", query: "", title: "", playing: null as Video | null, full: false, time: 0, paused: false },
     // teclado no ecrã (pesquisas)
-    kb: { text: "", key: 11, caps: false, purpose: "yt" as "yt" | "join" },
+    kb: { text: "", key: 11, caps: false, purpose: "yt" as KbPurpose },
+    // amigos
+    fr: { tab: 0, zone: "list" as "tabs" | "list", f: 0 },
+    fmenu: { id: "", f: 0 },
+    invite: null as social.Invite | null,
+    inviteF: 0,
     // definições
     se: { sec: 0, zone: "secs" as "secs" | "rows", row: 0, kick: 0 },
     // sobreposições
@@ -655,6 +673,197 @@ export default function TvApp() {
     }
   }
 
+  // ================================================================ amigos
+  function openFriends() {
+    ui.current.fr = { tab: 0, zone: "list", f: 0 }
+    sfx.select()
+    go("friends")
+  }
+  async function createHandle(q: string) {
+    const who = me()
+    if (!who) return
+    toast("A criar o teu ID online…", "#4dabff", <Users className="size-[2.2vh]" />)
+    const r = await social.createAccount(q, who.avatar)
+    if (r.error || !r.id) {
+      sfx.no()
+      return toast(r.error ?? "Erro", "#ff5d5d")
+    }
+    updateProfile(who.id, { acc: r.id })
+    await social.signInAccount(r.id)
+    sfx.join()
+    toast(`O teu ID online é ${q.trim()}`, "#19e3b1", <Check className="size-[2.2vh]" />)
+  }
+  async function sendFriendRequest(q: string) {
+    const err = await social.addFriend(q)
+    if (err) {
+      sfx.no()
+      return toast(err, "#ffb84d")
+    }
+    sfx.select()
+    toast(`Pedido de amizade enviado a ${q.trim()}`, "#19e3b1", <UserPlus className="size-[2.2vh]" />)
+    ui.current.fr.tab = 1
+    bump()
+  }
+  type FrRow = { kind: "friend" | "in" | "out"; f: social.Friend } | { kind: "inv"; i: social.Invite } | { kind: "add" }
+  function frRows(tab = ui.current.fr.tab): FrRow[] {
+    const list = social.friends.get()
+    if (tab === 0)
+      return list
+        .filter((x) => x.s === "ok")
+        .sort((a, b) => Number(social.isOnline(b.presence)) - Number(social.isOnline(a.presence)) || a.name.localeCompare(b.name))
+        .map((f) => ({ kind: "friend", f }))
+    if (tab === 1)
+      return [
+        ...social.invites.get().map((i): FrRow => ({ kind: "inv", i })),
+        ...list.filter((x) => x.s === "in").map((f): FrRow => ({ kind: "in", f })),
+        ...list.filter((x) => x.s === "out").map((f): FrRow => ({ kind: "out", f })),
+      ]
+    return [{ kind: "add" }]
+  }
+  function navFriends(ps: Press[]) {
+    const u = ui.current
+    const fr = u.fr
+    for (const p of ps) {
+      if (!social.myAccount.get()) {
+        if (p.a) openKeyboard("handle")
+        if (p.b) {
+          sfx.back()
+          go("home")
+        }
+        continue
+      }
+      if (p.l1 || p.r1 || (fr.zone === "tabs" && (p.left || p.right))) {
+        fr.tab = clamp(fr.tab + (p.r1 || p.right ? 1 : -1), 0, FR_TABS.length - 1)
+        fr.f = 0
+        sfx.tick()
+        bump()
+        continue
+      }
+      if (fr.zone === "tabs") {
+        if (p.down || p.a) {
+          fr.zone = "list"
+          sfx.tick()
+          bump()
+        }
+        if (p.b) {
+          sfx.back()
+          go("home")
+        }
+        continue
+      }
+      const rows = frRows()
+      if (p.up || p.down) {
+        if (p.up && fr.f === 0) fr.zone = "tabs"
+        else fr.f = clamp(fr.f + (p.down ? 1 : -1), 0, Math.max(0, rows.length - 1))
+        sfx.tick()
+        bump()
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+      const r = rows[fr.f]
+      if (!r) {
+        if (p.a && fr.tab !== 2) {
+          fr.tab = 2
+          bump()
+        }
+        continue
+      }
+      if (p.a) {
+        if (r.kind === "add") openKeyboard("add")
+        if (r.kind === "friend") {
+          u.fmenu = { id: r.f.id, f: 0 }
+          sfx.select()
+          open("fmenu")
+        }
+        if (r.kind === "in") social.acceptFriend(r.f.id).then((e) => (e ? toast(e, "#ff5d5d") : (sfx.join(), toast(`Tu e ${r.f.name} agora são amigos!`, "#19e3b1"))))
+        if (r.kind === "inv") acceptInvite(r.i)
+      }
+      if (p.c && (r.kind === "in" || r.kind === "out")) {
+        social.removeFriend(r.f.id)
+        sfx.back()
+        toast(r.kind === "in" ? "Pedido recusado" : "Pedido cancelado")
+      }
+      if (p.c && r.kind === "inv") social.clearInvite(r.i.from)
+    }
+  }
+  function friendOpts(fid: string) {
+    const f = social.friends.get().find((x) => x.id === fid)
+    const canJoin = !!f && social.isOnline(f.presence) && !!f.presence?.box && f.presence.box !== host.code && !!f.presence.joinable
+    return [
+      ...(canJoin ? [{ id: "join", label: `Juntar-me ao jogo de ${f!.name}` }] : []),
+      { id: "invite", label: "Convidar para a minha box" },
+      { id: "remove", label: "Remover amigo" },
+      { id: "cancel", label: "Cancelar" },
+    ]
+  }
+  function navFriendMenu(ps: Press[]) {
+    const u = ui.current
+    const opts = friendOpts(u.fmenu.id)
+    for (const p of ps) {
+      if (p.up || p.down) {
+        u.fmenu.f = (u.fmenu.f + (p.down ? 1 : opts.length - 1)) % opts.length
+        sfx.tick()
+        bump()
+      }
+      if (p.b) {
+        u.overlay = null
+        sfx.back()
+        bump()
+      }
+      if (p.a) friendChoose(opts[u.fmenu.f]?.id)
+    }
+  }
+  async function friendChoose(id?: string) {
+    const u = ui.current
+    const f = social.friends.get().find((x) => x.id === u.fmenu.id)
+    u.overlay = null
+    bump()
+    if (!f || !id || id === "cancel") return
+    if (id === "join" && f.presence?.box) {
+      sfx.select()
+      return joinOnline(f.presence.box)
+    }
+    if (id === "invite") {
+      const gi = GAMES[u.gameId] ?? GAMES.futebol
+      const ok = await social.inviteFriend(f.id, host.code, gi.id, gi.title)
+      if (!ok) return toast("Não consegui enviar o convite", "#ff5d5d")
+      sfx.select()
+      toast(`Convite enviado a ${f.name} para jogar ${gi.title}`, "#19e3b1", <Bell className="size-[2.2vh]" />)
+      // o amigo vai entrar no lobby do jogo
+      if (u.screen !== "lobby" && u.screen !== "game") go("lobby")
+    }
+    if (id === "remove") {
+      await social.removeFriend(f.id)
+      toast(`${f.name} foi removido dos amigos`)
+    }
+  }
+  function acceptInvite(i: social.Invite) {
+    social.clearInvite(i.from)
+    ui.current.overlay = null
+    sfx.select()
+    joinOnline(i.code)
+  }
+  function navInvite(ps: Press[]) {
+    const u = ui.current
+    const i = u.invite
+    for (const p of ps) {
+      if (p.left || p.right) {
+        u.inviteF = 1 - u.inviteF
+        sfx.tick()
+        bump()
+      }
+      if ((p.a && u.inviteF === 0) || p.start) {
+        if (i) acceptInvite(i)
+      } else if (p.b || (p.a && u.inviteF === 1)) {
+        u.overlay = null
+        sfx.back()
+        bump()
+      }
+    }
+  }
+
   function removePlayer(id: string) {
     remotes.current.get(id)?.send({ t: "kicked" })
     remotes.current.delete(id)
@@ -684,6 +893,43 @@ export default function TvApp() {
       }),
     [],
   )
+
+  // ---- amigos: avisos e o que estou a fazer
+  useEffect(() => {
+    social.onFriendRequest((f) => {
+      sfx.join()
+      toast(`${f.name} quer ser teu amigo · abre os Amigos`, "#4dabff", <UserPlus className="size-[2.2vh]" />)
+    })
+    social.onAccepted((f) => {
+      sfx.join()
+      toast(`${f.name} aceitou o teu pedido de amizade`, "#19e3b1", <Users className="size-[2.2vh]" />)
+    })
+    social.onInvite((i) => {
+      sfx.join()
+      const u = ui.current
+      if (u.screen === "game" || u.screen === "guest" || u.overlay) {
+        toast(`${i.name} convidou-te para jogar ${i.gameTitle} · abre os Amigos`, "#4dabff", <Bell className="size-[2.2vh]" />)
+        return
+      }
+      u.invite = i
+      u.inviteF = 0
+      u.overlay = "invite"
+      bump()
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const scr = ui.current.screen
+  const gid0 = ui.current.gameId
+  useEffect(() => {
+    const inGame = scr === "lobby" || scr === "game" || scr === "end"
+    const gi = GAMES[gid0]
+    social.setActivity({
+      state: "online",
+      game: inGame ? gid0 : scr === "guest" ? online.current.sync?.game ?? null : null,
+      gameTitle: inGame ? gi?.title ?? null : scr === "guest" ? GAMES[online.current.sync?.game ?? ""]?.title ?? null : null,
+      box: host.code,
+      joinable: scr === "lobby" && players.length < 8,
+    })
+  }, [scr, gid0, players.length, myAcc?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // o leitor do YouTube diz em que segundo vai (para andar ±10 s com o comando)
   useEffect(() => {
@@ -787,6 +1033,8 @@ export default function TvApp() {
         else if (u.overlay === "pair") navPair(presses)
         else if (u.overlay === "item") navItemMenu(presses)
         else if (u.overlay === "confirm") navConfirm(presses)
+        else if (u.overlay === "fmenu") navFriendMenu(presses)
+        else if (u.overlay === "invite") navInvite(presses)
         else if (u.screen === "users") navUsers(presses)
         else if (u.screen === "newuser") navNewUser(presses)
         else if (u.screen === "home") navHome(presses)
@@ -796,6 +1044,7 @@ export default function TvApp() {
         else if (u.screen === "app") navApp(presses)
         else if (u.screen === "youtube") navYouTube(presses)
         else if (u.screen === "guest") navGuest(presses)
+        else if (u.screen === "friends") navFriends(presses)
         else if (u.overlay === "online") navOnlineMenu(presses)
         else if (u.screen === "lobby") navLobby(presses)
         else if (u.screen === "end") navEnd(presses)
@@ -894,6 +1143,7 @@ export default function TvApp() {
     if (i >= list.length) return startNewUser(null)
     const p = list[i]
     signIn(p.id)
+    social.signInAccount(p.acc ?? null)
     sfx.select()
     // o primeiro comando da TV passa a ter o nome deste utilizador
     setPlayers((l) => {
@@ -1014,7 +1264,7 @@ export default function TvApp() {
       ]
     return [...items.filter((x) => x.media).map((item) => ({ kind: "item" as const, item })), { kind: "apps" }]
   }
-  const TOP = ["Jogos", "Multimédia", "Definições", "Utilizador"]
+  const TOP = ["Jogos", "Multimédia", "Amigos", "Definições", "Utilizador"]
 
   function navHome(ps: Press[]) {
     const u = ui.current
@@ -1038,8 +1288,9 @@ export default function TvApp() {
           bump()
         } else if (p.a) {
           sfx.select()
-          if (u.topF === 2) openSettings()
-          if (u.topF === 3) switchUser()
+          if (u.topF === 2) openFriends()
+          if (u.topF === 3) openSettings()
+          if (u.topF === 4) switchUser()
         }
         continue
       }
@@ -1222,7 +1473,7 @@ export default function TvApp() {
   function ytCmd2(func: string, args: unknown[] = []) {
     frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "*")
   }
-  function openKeyboard(purpose: "yt" | "join" = "yt") {
+  function openKeyboard(purpose: KbPurpose = "yt") {
     const u = ui.current
     u.kb = { text: purpose === "yt" ? u.yt.query : "", key: purpose === "join" ? 0 : 11, caps: purpose === "join", purpose }
     u.overlay = "keyboard"
@@ -1232,7 +1483,7 @@ export default function TvApp() {
   }
   function syncTyping() {
     const on = ui.current.overlay === "keyboard"
-    const label = ui.current.kb.purpose === "join" ? "Código da box do teu amigo" : "Pesquisar no YouTube"
+    const label = KB_TITLE[ui.current.kb.purpose]
     for (const [id, r] of remotes.current) if (!boxes.current.has(id)) r.send({ t: "typing", on, text: ui.current.kb.text, label })
   }
   function kbDone() {
@@ -1243,6 +1494,8 @@ export default function TvApp() {
     syncTyping()
     if (!q) return bump()
     if (u.kb.purpose === "join") return joinOnline(q)
+    if (u.kb.purpose === "handle") return createHandle(q)
+    if (u.kb.purpose === "add") return sendFriendRequest(q)
     u.yt = { ...u.yt, tab: 0, query: q, title: `Resultados: ${q}`, zone: "grid", f: 0, items: [], next: "" }
     sfx.select()
     bump()
@@ -1840,6 +2093,7 @@ export default function TvApp() {
     if (id === "store") openStore(0)
     if (id === "pair") open("pair")
     if (id === "users") switchUser()
+    if (id === "friends") openFriends()
     if (id === "settings") openSettings()
     if (id === "off") (isNativeApp() ? quitApp() : nav("/"))
     bump()
@@ -2256,6 +2510,65 @@ export default function TvApp() {
         </div>
       )}
 
+      {u.overlay === "fmenu" &&
+        (() => {
+          const f = fl.find((x) => x.id === u.fmenu.id)
+          if (!f) return null
+          return (
+            <div className="fixed inset-0 z-40 grid place-items-center bg-black/70 backdrop-blur-sm" onClick={() => open(null)}>
+              <div className="w-[50vh] rounded-[2.4vh] bg-[#16171f] p-[3vh]" onClick={(e) => e.stopPropagation()}>
+                <div className="mb-[2vh] flex items-center gap-[1.6vh]">
+                  <Avatar i={f.avatar} size={6} />
+                  <div>
+                    <p className="text-[2.6vh] font-extrabold">{f.name}</p>
+                    <p className={`text-[1.7vh] ${social.isOnline(f.presence) ? "text-[#19e3b1]" : "text-white/50"}`}>{social.lastSeen(f.presence)}</p>
+                  </div>
+                </div>
+                {friendOpts(f.id).map((o, i) => (
+                  <button
+                    key={o.id}
+                    onClick={() => friendChoose(o.id)}
+                    className={`mb-[1vh] block w-full rounded-[1.4vh] px-[2vh] py-[1.5vh] text-left text-[2.1vh] font-bold ${u.fmenu.f === i ? (o.id === "remove" ? "bg-red-400 text-black" : "bg-white text-black") : "bg-white/5"}`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )
+        })()}
+
+      {u.overlay === "invite" && u.invite && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-black/75 backdrop-blur-md">
+          <div className="console-toast w-[60vh] rounded-[3vh] bg-[#16171f] p-[3.4vh] text-center">
+            <div className="mx-auto w-fit">
+              <Avatar i={u.invite.avatar} size={9} ring />
+            </div>
+            <p className="mt-[2vh] text-[3vh] font-extrabold">{u.invite.name} convidou-te</p>
+            <p className="mt-[0.6vh] text-[2vh] text-white/60">
+              para jogar <b className="text-white">{u.invite.gameTitle}</b> na box dele
+            </p>
+            <div className="mt-[3vh] grid grid-cols-2 gap-[1.4vh]">
+              {["Entrar", "Agora não"].map((l, i) => (
+                <button
+                  key={l}
+                  onClick={() => {
+                    if (i === 0) acceptInvite(u.invite!)
+                    else {
+                      u.overlay = null
+                      bump()
+                    }
+                  }}
+                  className={`rounded-[1.4vh] py-[1.6vh] text-[2.2vh] font-bold ${u.inviteF === i ? (i === 0 ? "bg-mint text-black" : "bg-white text-black") : "bg-white/5"}`}
+                >
+                  {l}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {u.overlay === "online" && (
         <div className="fixed inset-0 z-40 grid place-items-center bg-black/75 backdrop-blur-md" onClick={() => open(null)}>
           <div className="grid w-[min(92vw,140vh)] grid-cols-2 gap-[3vh] rounded-[3vh] bg-[#14151d] p-[4vh]" onClick={(e) => e.stopPropagation()}>
@@ -2284,10 +2597,11 @@ export default function TvApp() {
       {u.overlay === "keyboard" && (
         <div className="fixed inset-0 z-40 grid place-items-center bg-black/80 backdrop-blur-md">
           <div className="flex flex-col items-center">
-            <p className="mb-[2vh] text-[3vh] font-extrabold">{u.kb.purpose === "join" ? "Código da box do teu amigo" : "Pesquisar no YouTube"}</p>
+            <p className="mb-[2vh] text-[3vh] font-extrabold">{KB_TITLE[u.kb.purpose]}</p>
+            {(u.kb.purpose === "handle" || u.kb.purpose === "add") && <p className="-mt-[1vh] mb-[2vh] text-[1.8vh] text-white/55">3 a 16 letras, números ou _ · é assim que os amigos te encontram</p>}
             <div className="mb-[2.4vh] flex h-[8vh] w-[80vh] items-center rounded-[1.6vh] bg-white/10 px-[2.4vh] text-[3.4vh] font-bold">
-              {u.kb.purpose === "join" ? <Globe className="mr-[1vh] size-[3.4vh]" /> : "🔍\u00a0"}
-              {u.kb.text ? (u.kb.purpose === "join" ? u.kb.text.toUpperCase() : u.kb.text) : <span className="text-white/35">{u.kb.purpose === "join" ? "Ex.: AB12C" : "Escreve aqui…"}</span>}
+              {u.kb.purpose === "join" ? <Globe className="mr-[1vh] size-[3.4vh]" /> : u.kb.purpose === "yt" ? "🔍\u00a0" : <Users className="mr-[1vh] size-[3.4vh]" />}
+              {u.kb.text ? (u.kb.purpose === "join" ? u.kb.text.toUpperCase() : u.kb.text) : <span className="text-white/35">{u.kb.purpose === "join" ? "Ex.: AB12C" : u.kb.purpose === "yt" ? "Escreve aqui…" : "ex.: helder_gaia"}</span>}
               <span className="ml-[0.3vh] h-[4.6vh] w-[0.4vh] animate-pulse bg-mint" />
             </div>
             <div className="rounded-[2vh] bg-white/[.06] p-[1.6vh]">
@@ -2313,7 +2627,7 @@ export default function TvApp() {
                 </div>
               ))}
               <div className="flex gap-[0.8vh]">
-                {["Aa", "Espaço", "Apagar", u.kb.purpose === "join" ? "Entrar" : "Pesquisar"].map((s2, i) => (
+                {["Aa", "Espaço", "Apagar", u.kb.purpose === "join" ? "Entrar" : u.kb.purpose === "handle" ? "Criar" : u.kb.purpose === "add" ? "Enviar" : "Pesquisar"].map((s2, i) => (
                   <button
                     key={s2}
                     onClick={() => {
@@ -2554,10 +2868,15 @@ export default function TvApp() {
             {name}
           </button>
         ))}
-        <button onClick={openSettings} className={`grid size-[5vh] place-items-center rounded-full ${u.zone === "top" && u.topF === 2 ? "bg-white text-black" : "text-white/70"}`} title="Definições">
+        <button onClick={openFriends} className={`relative grid size-[5vh] place-items-center rounded-full ${u.zone === "top" && u.topF === 2 ? "bg-white text-black" : "text-white/70"}`} title="Amigos">
+          <Users className="size-[3vh]" />
+          {onlineCount > 0 && <span className="absolute -right-[0.4vh] -top-[0.4vh] grid size-[2.4vh] place-items-center rounded-full bg-mint text-[1.4vh] font-black text-black">{onlineCount}</span>}
+          {pendingIn > 0 && <span className="absolute -bottom-[0.4vh] -right-[0.4vh] size-[1.6vh] rounded-full bg-[#ff5d5d] ring-[0.3vh] ring-[#07080c]" />}
+        </button>
+        <button onClick={openSettings} className={`grid size-[5vh] place-items-center rounded-full ${u.zone === "top" && u.topF === 3 ? "bg-white text-black" : "text-white/70"}`} title="Definições">
           <Settings2 className="size-[3vh]" />
         </button>
-        <button onClick={switchUser} className={`rounded-full ${u.zone === "top" && u.topF === 3 ? "ring-[0.4vh] ring-white" : ""}`} title="Mudar de utilizador">
+        <button onClick={switchUser} className={`rounded-full ${u.zone === "top" && u.topF === 4 ? "ring-[0.4vh] ring-white" : ""}`} title="Mudar de utilizador">
           <span className="flex items-center gap-[1vh] rounded-full bg-white/10 py-[0.4vh] pl-[0.4vh] pr-[1.6vh] text-[1.9vh] font-semibold">
             {who && <Avatar i={who.avatar} size={3.6} />}
             {who?.name}
@@ -3283,6 +3602,137 @@ export default function TvApp() {
       ["d", "Jogar online"],
       ["b", "Voltar"],
     ]
+  }
+
+  if (u.screen === "friends") {
+    const fr = u.fr
+    const rows = frRows()
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <Users className="size-[3.4vh]" /> Amigos
+        {myAcc && (
+          <span className="ml-[1vh] rounded-full bg-white/10 px-[1.6vh] py-[0.5vh] text-[1.7vh] font-semibold text-white/70">
+            O teu ID: <b className="text-mint">{myAcc.name}</b>
+          </span>
+        )}
+      </span>
+    )
+    const dot = (on: boolean) => <span className={`absolute bottom-0 right-0 size-[1.8vh] rounded-full ring-[0.4vh] ring-[#0d0e14] ${on ? "bg-[#19e3b1]" : "bg-white/30"}`} />
+    if (!myAcc) {
+      content = (
+        <div className="mx-auto mt-[6vh] max-w-[70vh] rounded-[3vh] bg-white/[.05] p-[4vh] text-center">
+          <Users className="mx-auto size-[8vh] text-[#4dabff]" />
+          <p className="mt-[2vh] text-[3vh] font-extrabold">Cria o teu ID online</p>
+          <p className="mt-[1vh] text-[1.9vh] text-white/60">
+            {socialSt === "error"
+              ? "Não consegui ligar aos amigos. Verifica a internet e tenta outra vez."
+              : "Com um ID os teus amigos encontram-te, vês quem está online e podes convidá-los para jogar na tua box."}
+          </p>
+          <button onClick={() => openKeyboard("handle")} className="mt-[3vh] inline-flex items-center gap-[1vh] rounded-full bg-white px-[3vh] py-[1.4vh] text-[2.2vh] font-extrabold text-black">
+            <G k="a" /> Escolher ID
+          </button>
+        </div>
+      )
+      hints = [
+        ["a", "Escolher ID"],
+        ["b", "Voltar"],
+      ]
+    } else {
+      content = (
+        <div className="flex h-full flex-col">
+          <div className="mb-[2.4vh] flex gap-[1.2vh]">
+            {FR_TABS.map((t, i) => (
+              <button
+                key={t}
+                onClick={() => {
+                  fr.tab = i
+                  fr.f = 0
+                  fr.zone = "list"
+                  bump()
+                }}
+                className={`relative rounded-full px-[2.6vh] py-[1.1vh] text-[2vh] font-bold transition-all ${fr.tab === i ? (fr.zone === "tabs" ? "bg-white text-black ring-[0.4vh] ring-mint" : "bg-white text-black") : "bg-white/[.07] text-white/70"}`}
+              >
+                {t}
+                {i === 0 && ` · ${onlineCount} online`}
+                {i === 1 && pendingIn > 0 && <span className="ml-[1vh] rounded-full bg-[#ff5d5d] px-[1vh] text-[1.6vh] text-white">{pendingIn}</span>}
+              </button>
+            ))}
+          </div>
+          <div className="flex-1 overflow-y-auto pb-[4vh] [scrollbar-width:none]">
+            {rows.length === 0 && (
+              <div className="grid h-[40vh] place-items-center text-center text-[2.2vh] text-white/55">
+                {fr.tab === 0 ? "Ainda não tens amigos. Vai a Adicionar e escreve o ID de um amigo." : "Não tens pedidos nem convites."}
+              </div>
+            )}
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(52vh,90vw),1fr))] gap-[1.4vh]">
+              {rows.map((r, i) => {
+                const on = fr.zone === "list" && fr.f === i
+                const sub = on ? "text-black/60" : "text-white/55"
+                const cls = `flex items-center gap-[1.8vh] rounded-[2vh] px-[2vh] py-[1.6vh] text-left transition-all ${on ? "scale-[1.02] bg-white text-black" : "bg-white/[.06]"}`
+                const pick = () => {
+                  fr.zone = "list"
+                  fr.f = i
+                  navFriends([{ a: true } as Press])
+                }
+                if (r.kind === "add")
+                  return (
+                    <button key="add" data-focus={on ? "true" : undefined} onClick={pick} className={cls}>
+                      <span className="grid size-[6vh] place-items-center rounded-full bg-[#4dabff]/20">
+                        <UserPlus className="size-[3vh] text-[#4dabff]" />
+                      </span>
+                      <span>
+                        <span className="block text-[2.2vh] font-extrabold">Adicionar amigo pelo ID</span>
+                        <span className={`block text-[1.6vh] ${sub}`}>Pede ao teu amigo o ID dele (aparece no topo dos Amigos dele)</span>
+                      </span>
+                    </button>
+                  )
+                if (r.kind === "inv")
+                  return (
+                    <button key={"inv" + r.i.from} data-focus={on ? "true" : undefined} onClick={pick} className={cls}>
+                      <Avatar i={r.i.avatar} size={6} />
+                      <span className="flex-1">
+                        <span className="block text-[2.2vh] font-extrabold">{r.i.name}</span>
+                        <span className={`block text-[1.6vh] ${on ? "text-black/60" : "text-[#4dabff]"}`}>Convidou-te para jogar {r.i.gameTitle}</span>
+                      </span>
+                      <Bell className="size-[2.6vh]" />
+                    </button>
+                  )
+                const f = r.f
+                const onl = social.isOnline(f.presence)
+                return (
+                  <button key={f.id} data-focus={on ? "true" : undefined} onClick={pick} className={cls}>
+                    <span className="relative">
+                      <Avatar i={f.avatar} size={6} />
+                      {r.kind === "friend" && dot(onl)}
+                    </span>
+                    <span className="flex-1">
+                      <span className="block text-[2.2vh] font-extrabold">{f.name}</span>
+                      <span className={`block text-[1.6vh] ${on ? "text-black/60" : onl && r.kind === "friend" ? "text-[#19e3b1]" : "text-white/50"}`}>
+                        {r.kind === "friend" ? social.lastSeen(f.presence) : r.kind === "in" ? "Quer ser teu amigo" : "Pedido enviado · à espera"}
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )
+      const r = rows[fr.f]
+      const extra: [string, string][] =
+        r?.kind === "in"
+          ? [["a", "Aceitar"], ["c", "Recusar"]]
+          : r?.kind === "out"
+            ? [["c", "Cancelar pedido"]]
+            : r?.kind === "inv"
+              ? [["a", "Entrar"], ["c", "Ignorar"]]
+              : r?.kind === "friend"
+                ? [["a", "Opções"]]
+                : r?.kind === "add"
+                  ? [["a", "Escrever ID"]]
+                  : []
+      hints = [["l1", "Separadores"], ...extra, ["b", "Voltar"]]
+    }
   }
 
   if (u.screen === "guest") {

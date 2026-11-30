@@ -6,6 +6,7 @@ export type Profile = {
   name: string
   avatar: number // índice em AVATARS
   wallpaper: string // id em WALLPAPERS, "game" (arte do jogo) ou "custom"
+  acc?: string // conta online (ID online para amigos)
   createdAt: number
 }
 

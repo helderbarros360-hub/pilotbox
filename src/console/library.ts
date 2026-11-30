@@ -4,7 +4,7 @@ import { createStore } from "@/lib/mini-store"
 export type Item = {
   id: string
   title: string
-  kind: "game" | "cloud" | "app" // game = jogo da Pilotbox (descarrega-se); cloud = jogo na nuvem; app = aplicação
+  kind: "game" | "cloud" | "app" | "pc" // game = jogo da Pilotbox (descarrega-se); cloud = jogo na nuvem; app = aplicação
   ready: boolean
   sub: string
   desc: string
@@ -16,6 +16,10 @@ export type Item = {
   needsPad?: boolean
   media?: boolean // aparece no separador "Multimédia"
   logo?: string // logótipo oficial (carregado do próprio serviço)
+  steam?: number // jogo do Steam (app de PC: descarrega pelo Steam)
+  epicSlug?: string // página do jogo na Epic Games Store
+  epicApp?: string // nome interno do jogo na Epic (para saber se está instalado)
+  tags?: string
   cover?: string // capa oficial do jogo
 }
 
@@ -40,7 +44,7 @@ export const STORE: Item[] = [
   { id: "tanques", title: "Tanques", kind: "game", ready: true, sub: "Ação · 2 a 8 jogadores", desc: "Batalha de tanques numa arena com obstáculos, equipa contra equipa. As balas fazem ricochete! A primeira equipa a 10 pontos ganha.", players: "2–8 jogadores", size: "10 KB", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
   { id: "desenhar", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
   {
-    id: "fortnite", logo: siteLogo("fortnite.com"),
+    id: "fortnite", logo: siteLogo("fortnite.com"), epicSlug: "fortnite", epicApp: "Fortnite",
     title: "Fortnite",
     kind: "cloud",
     ready: true,
@@ -54,7 +58,7 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   {
-    id: "rocketleague", cover: steamCover(252950), logo: siteLogo("rocketleague.com"),
+    id: "rocketleague", cover: steamCover(252950), logo: siteLogo("rocketleague.com"), epicSlug: "rocket-league", epicApp: "Sugar",
     title: "Rocket League",
     kind: "cloud",
     ready: true,
@@ -98,6 +102,35 @@ export const STORE: Item[] = [
   { id: "youtube", logo: siteLogo("youtube.com"), title: "YouTube", kind: "app", media: true, ready: true, sub: "Vídeos na TV", desc: "Pesquisa e vê qualquer vídeo, os vídeos em alta e os teus canais, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#ff0033,#6b0015)", icon: "▶️", url: "https://www.youtube.com/tv" },
   { id: "twitch", logo: siteLogo("twitch.tv"), title: "Twitch", kind: "app", media: true, ready: true, sub: "Diretos de jogos", desc: "Diretos dos teus streamers preferidos, dentro da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#9146ff,#2b0d66)", icon: "📺", url: "https://www.twitch.tv" },
   { id: "spotify", logo: siteLogo("spotify.com"), title: "Spotify", kind: "app", media: true, ready: true, sub: "Música enquanto jogas", desc: "Ouve as playlists mais populares enquanto jogas, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#1db954,#0b3d1c)", icon: "🎵", url: "https://open.spotify.com" },
+  // ---- jogos grátis para PC (descarregam pelo Steam, a partir da box)
+  ...([
+    [1097150, "Fall Guys", "Corridas de obstáculos malucas com 32 jogadores.", "Festa · online", "🫘", "#ff4fa3"],
+    [1677740, "Stumble Guys", "Corridas de eliminação até 32 jogadores, rápidas e divertidas.", "Festa · online", "🏃", "#ffb000"],
+    [1665460, "eFootball", "Futebol com clubes e seleções reais, grátis.", "Desporto · online", "⚽", "#0050ff"],
+    [291550, "Brawlhalla", "Lutas de plataformas até 8 jogadores, também no mesmo ecrã.", "Luta · 1–8", "🥊", "#2a8bff"],
+    [230410, "Warframe", "Ação cooperativa no espaço com ninjas espaciais.", "Ação · co-op", "🌌", "#3a4a8a"],
+    [236390, "War Thunder", "Batalhas com aviões, tanques e navios.", "Simulação · online", "✈️", "#7a5a2a"],
+    [440, "Team Fortress 2", "O clássico de equipas com 9 classes.", "Ação · online", "🔧", "#b04a2a"],
+    [570, "Dota 2", "Estratégia 5 contra 5 com mais de 100 heróis.", "Estratégia · online", "🛡️", "#a3261b"],
+    [2767030, "Marvel Rivals", "Heróis e vilões da Marvel em batalhas 6 contra 6.", "Ação · online", "🦸", "#c0182b"],
+    [1172470, "Apex Legends", "Battle royale em equipas de 3 com lendas.", "Ação · online", "🎯", "#d12a2a"],
+    [730, "Counter-Strike 2", "O jogo tático de equipas mais jogado do Steam.", "Ação · online", "💣", "#e38b00"],
+  ] as const).map(
+    ([steam, title, desc, sub, icon, color]): Item => ({
+      id: `steam-${steam}`,
+      title,
+      kind: "pc",
+      ready: true,
+      sub,
+      desc: `${desc} Grátis.`,
+      players: "Online",
+      size: "PC",
+      bg: `linear-gradient(135deg,${color},#0b0c11)`,
+      icon,
+      steam,
+      cover: steamCover(steam),
+    }),
+  ),
 ]
 
 const KEY = "playbox:library"

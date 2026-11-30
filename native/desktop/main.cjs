@@ -156,7 +156,7 @@ function epicGames() {
       if (!m || !m.AppName || !m.DisplayName || m.bIsIncompleteInstall) continue
       if (/^UE_|Unreal Engine/i.test(m.AppName + m.DisplayName)) continue
       const id = [m.CatalogNamespace, m.CatalogItemId, m.AppName].filter(Boolean).map(encodeURIComponent).join("%3A")
-      out.push({ id: `epic:${m.AppName}`, title: m.DisplayName, source: "epic", launch: `com.epicgames.launcher://apps/${id}?action=launch&silent=true` })
+      out.push({ id: `epic:${m.AppName}`, title: m.DisplayName, source: "epic", app: m.AppName, size: Number(m.InstallSize) || 0, launch: `com.epicgames.launcher://apps/${id}?action=launch&silent=true` })
     }
   }
   return out
@@ -190,10 +190,25 @@ function steamGames() {
       const txt = fs.readFileSync(path.join(lib, f), "utf8")
       const appid = /"appid"\s+"(\d+)"/.exec(txt)?.[1]
       const name = /"name"\s+"([^"]+)"/.exec(txt)?.[1]
+      const num = (k) => Number(new RegExp(`"${k}"\\s+"(\\d+)"`).exec(txt)?.[1] || 0)
+      const flags = num("StateFlags")
+      const toDl = num("BytesToDownload")
+      const done = num("BytesDownloaded")
+      // StateFlags 4 = instalado e pronto; outros valores = a instalar/atualizar
+      const installing = !(flags & 4) || (toDl > 0 && done < toDl)
       if (!appid || !name || seen.has(appid)) continue
       if (/Redistributable|Steamworks|Proton|Steam Linux Runtime|SteamVR|Soundtrack|Dedicated Server/i.test(name)) continue
       seen.add(appid)
-      out.push({ id: `steam:${appid}`, title: name, source: "steam", launch: `steam://rungameid/${appid}`, image: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg` })
+      out.push({
+        id: `steam:${appid}`,
+        title: name,
+        source: "steam",
+        appid: Number(appid),
+        size: num("SizeOnDisk"),
+        progress: installing ? (toDl ? Math.min(0.99, done / toDl) : 0) : undefined,
+        launch: `steam://rungameid/${appid}`,
+        image: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`,
+      })
     }
   }
   return out
@@ -207,7 +222,12 @@ ipcMain.handle("pb:local-games", () => {
 })
 ipcMain.handle("pb:launch", (_e, url) => {
   // só abre jogos (Steam e Epic), nada mais
-  if (typeof url === "string" && /^(steam:\/\/rungameid\/\d+|com\.epicgames\.launcher:\/\/apps\/[\w%.-]+\?action=launch&silent=true)$/.test(url)) {
+  const ok = [
+    /^steam:\/\/(rungameid|install|uninstall)\/\d+$/,
+    /^com\.epicgames\.launcher:\/\/apps\/[\w%.-]+\?action=launch&silent=true$/,
+    /^com\.epicgames\.launcher:\/\/store\/product\/[\w-]+$/,
+  ]
+  if (typeof url === "string" && ok.some((r) => r.test(url))) {
     shell.openExternal(url)
     return true
   }

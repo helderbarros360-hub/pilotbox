@@ -21,6 +21,7 @@ export default {
     }
     if (url.pathname === "/api/health") return json({ ok: true })
     if (url.pathname.startsWith("/api/yt/")) return youtube(url, env)
+    if (url.pathname === "/api/epic/free") return epicFree()
     const res = await env.ASSETS.fetch(request)
     if (res.status === 404 && request.method === "GET" && !url.pathname.includes(".")) return env.ASSETS.fetch(new Request(new URL("/", url), request))
     return res
@@ -96,5 +97,45 @@ async function youtube(url, env) {
   }
   const res = new Response(JSON.stringify(out), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": `public, max-age=${ttl}` } })
   await cache.put(cacheKey, res.clone())
+  return res
+}
+
+// ---------------------------------------------------------------- jogos grátis da Epic (lista oficial)
+async function epicFree() {
+  const cache = caches.default
+  const key = new Request("https://pilotbox.cache/epic-free-v1")
+  const hit = await cache.match(key)
+  if (hit) return hit
+  let items = []
+  try {
+    const r = await fetch("https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=pt-PT&country=PT&allowCountries=PT")
+    const d = await r.json()
+    const els = d?.data?.Catalog?.searchStore?.elements ?? []
+    const now = Date.now()
+    for (const e of els) {
+      const cur = e.promotions?.promotionalOffers?.[0]?.promotionalOffers ?? []
+      const next = e.promotions?.upcomingPromotionalOffers?.[0]?.promotionalOffers ?? []
+      const offer = cur.find((o) => o.discountSetting?.discountPercentage === 0) ?? next.find((o) => o.discountSetting?.discountPercentage === 0)
+      if (!offer) continue
+      const start = Date.parse(offer.startDate)
+      const end = Date.parse(offer.endDate)
+      const slug = e.catalogNs?.mappings?.find((m) => m.pageType === "productHome")?.pageSlug ?? e.offerMappings?.[0]?.pageSlug ?? e.productSlug?.replace(/\/home$/, "")
+      if (!slug) continue
+      const img = (t) => e.keyImages?.find((k) => k.type === t)?.url
+      items.push({
+        title: e.title,
+        slug,
+        desc: e.description ?? "",
+        cover: img("OfferImageWide") ?? img("DieselStoreFrontWide") ?? img("Thumbnail") ?? img("OfferImageTall") ?? "",
+        start,
+        end,
+        now: start <= now && now < end,
+      })
+    }
+  } catch {
+    items = []
+  }
+  const res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=3600" } })
+  if (items.length) await cache.put(key, res.clone())
   return res
 }
