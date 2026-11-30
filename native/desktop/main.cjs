@@ -2,7 +2,7 @@
 // A janela principal mostra a box (o site, por isso atualiza-se sozinha).
 // O YouTube, o Spotify, a Twitch e os jogos na nuvem abrem DENTRO da janela da box (por cima do menu)
 // e fecham-se com o botão do meio do comando (ou SELECT + START, ou a tecla Home).
-const { app, BrowserWindow, WebContentsView, ipcMain, net, shell, session } = require("electron")
+const { app, BrowserWindow, WebContentsView, ipcMain, net, shell, session, globalShortcut } = require("electron")
 const path = require("node:path")
 const { spawn } = require("node:child_process")
 const fs = require("node:fs")
@@ -20,6 +20,8 @@ const UA = {
 const chromeUA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required")
+// a box continua a ler o comando mesmo com um jogo por cima (para o botão do meio abrir a Pilotbox)
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion")
 if (!app.requestSingleInstanceLock()) app.quit()
 
 let box = null
@@ -34,9 +36,10 @@ function createBox() {
     autoHideMenuBar: true,
     title: "Pilotbox",
     icon: path.join(__dirname, "build", "icon.png"),
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true },
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, backgroundThrottling: false },
   })
   box.removeMenu()
+  if (readCfg().consoleMode) box.setKiosk(true)
   box.loadURL(BOX_URL)
   // sem internet: página de "sem ligação" que tenta outra vez sozinha
   box.webContents.on("did-fail-load", (_e, code, _desc, url, isMain) => {
@@ -180,6 +183,83 @@ ipcMain.handle("pb:bluetooth", async () => {
 })
 ipcMain.on("pb:quit", () => app.quit())
 
+// ---------------------------------------------------------------- Modo Consola
+// A Pilotbox ocupa o ecrã todo (esconde o Windows); os jogos abrem por cima; o botão do meio
+// (ou Ctrl+Home) traz a Pilotbox por cima do jogo; quando o jogo fecha, volta-se à Pilotbox.
+const cfgFile = () => path.join(app.getPath("userData"), "pilotbox.json")
+function readCfg() {
+  try {
+    return JSON.parse(fs.readFileSync(cfgFile(), "utf8"))
+  } catch {
+    return {}
+  }
+}
+function writeCfg(patch) {
+  try {
+    fs.writeFileSync(cfgFile(), JSON.stringify({ ...readCfg(), ...patch }))
+  } catch {}
+}
+let playing = null // { title, kind, appid }
+let steamTimer = 0
+function showBox() {
+  if (!box) return
+  if (box.isMinimized()) box.restore()
+  box.setAlwaysOnTop(true)
+  box.show()
+  box.focus()
+  setTimeout(() => box && box.setAlwaysOnTop(false), 400)
+}
+function gameStarted(info) {
+  playing = info
+  box?.webContents.send("pb:game", { playing: true, title: info.title })
+}
+function gameEnded() {
+  if (!playing) return
+  playing = null
+  clearInterval(steamTimer)
+  steamTimer = 0
+  box?.webContents.send("pb:game", { playing: false })
+  showBox()
+}
+/** no Windows, o Steam diz qual jogo está a correr (RunningAppID); quando volta a 0, o jogo fechou */
+function watchSteam() {
+  if (process.platform !== "win32") return
+  clearInterval(steamTimer)
+  let seen = false
+  let tries = 0
+  steamTimer = setInterval(() => {
+    const p = spawn("reg", ["query", "HKCU\\Software\\Valve\\Steam", "/v", "RunningAppID"], { windowsHide: true })
+    let out = ""
+    p.stdout.on("data", (d) => (out += d))
+    p.on("close", () => {
+      const id = parseInt(/0x([0-9a-f]+)/i.exec(out)?.[1] || "0", 16)
+      if (id > 0) seen = true
+      else if (seen) gameEnded()
+      else if (++tries > 120) (clearInterval(steamTimer), (steamTimer = 0)) // 4 min sem arrancar: desiste de vigiar
+    })
+  }, 2000)
+}
+ipcMain.handle("pb:show-box", () => showBox())
+ipcMain.handle("pb:back-to-game", () => {
+  if (!playing || !box) return
+  // tenta pôr a janela do jogo à frente pelo nome; senão esconde a Pilotbox
+  if (process.platform === "win32" && playing.title) {
+    const t = String(playing.title).replace(/'/g, "")
+    spawn("powershell", ["-NoProfile", "-Command", `(New-Object -ComObject WScript.Shell).AppActivate('${t}')`], { windowsHide: true })
+  }
+  setTimeout(() => box && box.isFocused() && box.minimize(), 600)
+})
+ipcMain.handle("pb:console-mode", (_e, on) => {
+  writeCfg({ consoleMode: !!on })
+  box?.setKiosk(!!on)
+  if (!on) box?.setFullScreen(true)
+})
+ipcMain.handle("pb:autostart", (_e, on) => {
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!on })
+  } catch {}
+})
+
 // ---------------------------------------------------------------- jogos instalados no PC (Steam e Epic)
 function readJSON(f) {
   try {
@@ -272,11 +352,17 @@ ipcMain.handle("pb:local-games", () => {
     return []
   }
 })
-ipcMain.handle("pb:launch", (_e, url) => {
+ipcMain.handle("pb:launch", (_e, url, title) => {
   // jogos da Epic instalados pela própria box
   if (typeof url === "string" && url.startsWith("pilotbox-epic:")) {
-    return epic.launch(url.slice(14), () => box && (box.restore(), box.focus()))
+    const ok = epic.launch(url.slice(14), () => gameEnded())
+    if (ok) gameStarted({ title, kind: "epic" })
+    return ok
   }
+  if (typeof url === "string" && /^steam:\/\/rungameid\//.test(url)) {
+    gameStarted({ title, kind: "steam" })
+    watchSteam()
+  } else if (typeof url === "string" && url.includes("action=launch")) gameStarted({ title, kind: "epic-launcher" })
   // só abre jogos (Steam e Epic), nada mais
   const ok = [
     /^steam:\/\/(rungameid|install|uninstall)\/\d+$/,
@@ -394,6 +480,10 @@ function startUpdates() {
 
 app.whenReady().then(() => {
   startUpdates()
+  // Ctrl+Home traz a Pilotbox por cima de qualquer jogo
+  try {
+    globalShortcut.register("Control+Home", () => showBox())
+  } catch {}
   // o Steam fica a correr escondido (sem janela), para os jogos do Steam abrirem direto a partir da box
   if (process.platform === "win32") {
     const steamExe = LAUNCHERS.steam.exe.find((f) => f.endsWith(".exe") && fs.existsSync(f))
@@ -410,3 +500,4 @@ app.whenReady().then(() => {
   createBox()
 })
 app.on("window-all-closed", () => app.quit())
+app.on("will-quit", () => globalShortcut.unregisterAll())

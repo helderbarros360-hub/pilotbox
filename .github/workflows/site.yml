@@ -1,0 +1,32 @@
+# Publica o site da Pilotbox no Cloudflare Pages a cada alteração (sem enviar zips à mão).
+# Precisa do segredo CLOUDFLARE_API_TOKEN (Settings → Secrets → Actions). Sem ele, não faz nada.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "public/**", "index.html", "package.json", "package-lock.json", "vite.config.ts", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 72fcce5f21cabbee3a208ff7cb6d47e9
+    steps:
+      - name: Há chave do Cloudflare?
+        id: k
+        run: echo "ok=${{ secrets.CLOUDFLARE_API_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.k.outputs.ok == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.k.outputs.ok == 'true'
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+        if: steps.k.outputs.ok == 'true'
+      - run: npm run build
+        if: steps.k.outputs.ok == 'true'
+      - name: Publicar no Cloudflare Pages
+        if: steps.k.outputs.ok == 'true'
+        run: npx --yes wrangler@4 pages deploy dist --project-name pilotbox --branch main --commit-dirty=true

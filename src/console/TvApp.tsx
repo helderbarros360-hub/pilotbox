@@ -14,6 +14,7 @@ import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import * as account from "@/lib/account"
+import { BUILD, report, setAppVersion, watchErrors } from "@/lib/report"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
 import { FULL_APPS, epicBridge, markAppOpen, openInBox, storageBridge, type StorageInfo, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
@@ -27,7 +28,7 @@ const kbRows = (p: KbPurpose) => (p === "email" || p === "password" ? KB_ROWS.ma
 const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
 type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "lobby" | "game" | "end"
-type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite" | "menu"
+type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite" | "menu" | "playing"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
 type Video = { id: string; title: string; channel: string; channelId: string; thumb: string; published: string; live: boolean; duration: string; views?: number }
@@ -178,7 +179,10 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
     name: "Sistema",
     icon: <Settings2 />,
     rows: [
+      { id: "consoleMode", label: "Modo Consola", kind: "bool" },
+      { id: "autostart", label: "Abrir a Pilotbox quando o PC liga", kind: "bool" },
       { id: "install", label: "Instalar a Pilotbox neste aparelho", kind: "action", hint: "Fica com ícone e abre em ecrã inteiro, como uma consola" },
+      { id: "version", label: "Versão", kind: "info", hint: "" },
       { id: "saver", label: "Protetor de ecrã", kind: "bool" },
       { id: "fullscreen", label: "Ecrã inteiro", kind: "action" },
       { id: "reset", label: "Repor definições", kind: "action" },
@@ -350,6 +354,7 @@ export default function TvApp() {
     userF: 0,
     nu: { editId: null as string | null, avatar: 0, name: "", zone: 0 as 0 | 1, key: 11, caps: false, makeAccount: false },
     menu: { title: "", sub: "", opts: [] as { id: string; label: string }[], f: 0 },
+    playF: 0,
     // início
     tab: 0,
     zone: "row" as "top" | "row" | "hero" | "apps",
@@ -423,6 +428,7 @@ export default function TvApp() {
     const u = ui.current
     if (u.screen === "guest" && s !== "guest") leaveOnline()
     u.screen = s
+    ;(window as unknown as { __pbScreen?: string }).__pbScreen = s
     u.overlay = null
     u.saver = false
     bump()
@@ -932,6 +938,27 @@ export default function TvApp() {
     sfx.select()
     bump()
   }
+  const PLAY_OPTS = ["Voltar ao jogo", "Ir ao início (o jogo continua aberto)", "Amigos"]
+  function playChoose(i: number) {
+    const u = ui.current
+    u.overlay = null
+    bump()
+    if (i === 0) window.pilotboxNative?.backToGame?.()
+    if (i === 1) go("home")
+    if (i === 2) openFriends()
+  }
+  function navPlaying(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.up || p.down) {
+        u.playF = (u.playF + (p.down ? 1 : PLAY_OPTS.length - 1)) % PLAY_OPTS.length
+        sfx.tick()
+        bump()
+      }
+      if (p.a) playChoose(u.playF)
+      if (p.b || p.home) playChoose(0)
+    }
+  }
   function navMenu(ps: Press[]) {
     const u = ui.current
     const m = u.menu
@@ -1323,7 +1350,15 @@ export default function TvApp() {
       } else {
         // botão Pilotbox: centro de controlo, em qualquer menu
         const homeBtn = presses.find((p) => p.home)
-        if (homeBtn && u.screen !== "boot" && u.screen !== "newuser" && me()) {
+        // Modo Consola: com um jogo de PC aberto, o botão do meio traz a Pilotbox por cima do jogo
+        if (homeBtn && playingRef.current && u.overlay !== "playing") {
+          window.pilotboxNative?.showBox?.()
+          u.overlay = "playing"
+          u.playF = 0
+          sfx.select()
+          bump()
+        } else if (u.overlay === "playing") navPlaying(presses)
+        else if (homeBtn && u.screen !== "boot" && u.screen !== "newuser" && me()) {
           if (u.overlay === "quick") u.overlay = null
           else {
             u.overlay = "quick"
@@ -1769,7 +1804,10 @@ export default function TvApp() {
           toast(`${g?.title ?? app} está pronto a jogar!`, "#19e3b1", <Check className="size-[2.2vh]" />)
           loadPcGames()
           loadEpic()
-        } else toast(`Não consegui descarregar ${g?.title ?? app}${msg ? ` · ${msg.slice(0, 80)}` : ""}`, "#ff5d5d")
+        } else {
+          toast(`Não consegui descarregar ${g?.title ?? app}${msg ? ` · ${msg.slice(0, 80)}` : ""}`, "#ff5d5d")
+          report("epic-download", app, { msg: msg ?? "" })
+        }
       } else epicProg.current[app] = p
       bump()
     })
@@ -1784,12 +1822,16 @@ export default function TvApp() {
     if (!st.ready) {
       setEpic((x) => ({ ...x, phase: "setup", msg: "A preparar a Epic Games na Pilotbox…" }))
       const r = await e.setup()
+      if (r !== "ok") report("epic-setup", r)
       if (r !== "ok") return setEpic((x) => ({ ...x, phase: "error", msg: r === "only-windows" ? "Por agora isto só funciona na Pilotbox para Windows." : "Não consegui preparar a Epic Games. Verifica a internet e tenta outra vez." }))
     }
     const st2 = await e.status()
     if (!st2.user) return setEpic((x) => ({ ...x, phase: "login", user: null }))
     const lib = await e.library()
-    if (lib.error || !lib.games) return setEpic((x) => ({ ...x, phase: "error", user: st2.user, msg: lib.error ?? "Erro" }))
+    if (lib.error || !lib.games) {
+      report("epic-biblioteca", lib.error ?? "sem jogos")
+      return setEpic((x) => ({ ...x, phase: "error", user: st2.user, msg: lib.error ?? "Erro" }))
+    }
     const games = lib.games.sort((a, b) => Number(b.installed) - Number(a.installed) || a.title.localeCompare(b.title))
     setEpic({ phase: "list", user: st2.user, games, msg: "" })
   }
@@ -1810,7 +1852,10 @@ export default function TvApp() {
       sfx.join()
       toast(`Entraste como ${r.user}`, "#19e3b1", <Check className="size-[2.2vh]" />)
       loadEpic()
-    } else toast("Não entraste na conta Epic", "#ffb84d")
+    } else {
+      toast("Não entraste na conta Epic", "#ffb84d")
+      report("epic-login", "falhou")
+    }
   }
   async function epicAction(g: EpicGame) {
     const e = epicBridge()
@@ -2361,7 +2406,11 @@ export default function TvApp() {
   function playPc(g: PcGame) {
     sfx.select()
     toast(`A abrir ${g.title}… quando saíres do jogo, voltas à Pilotbox`, "#19e3b1", <Gamepad2 className="size-[2.2vh]" />)
-    launchPcGame(g).then((ok) => ok || toast("Não consegui abrir o jogo", "#ff5d5d"))
+    launchPcGame(g).then((ok) => {
+      if (ok) return
+      toast("Não consegui abrir o jogo", "#ff5d5d")
+      report("jogo-nao-abriu", g.title, { source: g.source, launch: g.launch.slice(0, 120) })
+    })
   }
 
   function startDownload(it: Item) {
@@ -2662,6 +2711,35 @@ export default function TvApp() {
 
   // ---------------------------------------------------------------- armazenamento
   const [storeInfo, setStoreInfo] = useState<StorageInfo | null>(null)
+  // ---- versão, erros e Modo Consola
+  const [appVer, setAppVer] = useState("")
+  const [playingGame, setPlayingGame] = useState<string | null>(null)
+  const playingRef = useRef<string | null>(null)
+  playingRef.current = playingGame
+  useEffect(() => {
+    watchErrors()
+    const n = window.pilotboxNative
+    n?.appVersion?.().then((v) => {
+      setAppVer(v)
+      setAppVersion(v)
+    })
+    n?.onGame?.((d) => {
+      setPlayingGame(d.playing ? (d.title ?? "um jogo") : null)
+      if (!d.playing) {
+        ui.current.overlay = ui.current.overlay === "playing" ? null : ui.current.overlay
+        loadPcGames()
+        bump()
+      }
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    window.pilotboxNative?.setConsoleMode?.(cfg.consoleMode)
+  }, [cfg.consoleMode])
+  const autostartOnce = useRef(true)
+  useEffect(() => {
+    if (autostartOnce.current) return void (autostartOnce.current = false)
+    window.pilotboxNative?.setAutostart?.(cfg.autostart)
+  }, [cfg.autostart])
   async function storageMenu() {
     const b = storageBridge()
     if (!b) {
@@ -3230,6 +3308,27 @@ export default function TvApp() {
             ))}
             <div className="mt-[1.6vh]">
               <Hints items={[["a", "Escolher"], ["b", "Voltar"]]} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {u.overlay === "playing" && (
+        <div className="fixed inset-0 z-40 flex items-end bg-black/60 backdrop-blur-md">
+          <div className="console-toast w-full bg-[#14151d]/95 px-[5vw] pb-[5vh] pt-[3.4vh]">
+            <p className="flex items-center gap-[1.2vh] text-[1.8vh] font-bold uppercase tracking-[.18em] text-mint">
+              <Gamepad2 className="size-[2.4vh]" /> A jogar agora
+            </p>
+            <p className="mt-[0.6vh] text-[4vh] font-black">{playingGame}</p>
+            <div className="mt-[2.4vh] flex flex-wrap gap-[1.4vh]">
+              {PLAY_OPTS.map((l, i) => (
+                <button key={l} onClick={() => playChoose(i)} className={`rounded-full px-[3vh] py-[1.5vh] text-[2.1vh] font-bold ${u.playF === i ? "bg-white text-black" : "bg-white/10"}`}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            <div className="mt-[2.2vh]">
+              <Hints items={[["a", "Escolher"], ["b", "Voltar ao jogo"]]} />
             </div>
           </div>
         </div>
@@ -3818,6 +3917,11 @@ export default function TvApp() {
           </div>
         )}
 
+        {playingGame && (
+          <button onClick={() => window.pilotboxNative?.backToGame?.()} className="fixed right-[6vh] top-[11vh] z-10 flex items-center gap-[1.2vh] rounded-full bg-mint px-[2.4vh] py-[1.2vh] text-[1.9vh] font-extrabold text-black shadow-2xl">
+            <Gamepad2 className="size-[2.4vh]" /> A jogar {playingGame} · voltar ao jogo
+          </button>
+        )}
         {/* prateleira das apps: puxa para baixo e aparecem */}
         <div className={`fixed inset-x-0 bottom-0 z-10 px-[6vh] pb-[9vh] pt-[5vh] transition-all duration-300 ease-out ${inApps ? "translate-y-0 bg-gradient-to-t from-black/90 via-black/70 to-transparent" : "translate-y-[16vh]"}`}>
           <p className={`mb-[1.6vh] text-[2.2vh] font-bold ${inApps ? "text-white" : "text-white/60"}`}>{inApps ? "Aplicações" : "▾ Aplicações"}</p>
@@ -4088,7 +4192,17 @@ export default function TvApp() {
                 >
                   <span>
                     <span className="block font-semibold">{r.label}</span>
-                    {"hint" in r && r.hint && <span className={`block text-[1.6vh] ${on ? "text-black/60" : "text-white/50"}`}>{r.hint}</span>}
+                    {(r.id === "version" || r.id === "consoleMode" || r.id === "autostart" || ("hint" in r && r.hint)) && (
+                      <span className={`block text-[1.6vh] ${on ? "text-black/60" : "text-white/50"}`}>
+                        {r.id === "version"
+                          ? `App ${appVer || "(site)"} · ecrã ${BUILD}`
+                          : r.id === "consoleMode"
+                            ? "Só se vê a Pilotbox; os jogos abrem por cima e o botão do meio volta à box (só na app de PC)"
+                            : r.id === "autostart"
+                              ? "O PC arranca diretamente na Pilotbox, como uma consola (só na app de PC)"
+                              : "hint" in r && r.hint}
+                      </span>
+                    )}
                   </span>
                   <span className="flex items-center gap-[1.4vh] font-bold">
                     {r.kind === "range" && (

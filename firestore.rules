@@ -79,6 +79,13 @@ service cloud.firestore {
       }
     }
 
+    // relatório de erros da box (só escrever; ninguém lê pela app)
+    match /logs/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['kind', 'msg', 'extra', 'screen', 'build', 'app', 'platform', 'at'])
+        && request.resource.data.msg is string && request.resource.data.msg.size() <= 500
+        && request.resource.data.extra is string && request.resource.data.extra.size() <= 500;
+    }
+
     // quem está online (só o dono escreve; quem tem conta pode ver)
     match /presence/{acc} {
       allow get: if signedIn();

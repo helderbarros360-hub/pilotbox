@@ -9,7 +9,13 @@ type DesktopBridge = {
   openBluetooth(): Promise<void>
   disk?: () => Promise<{ total: number; free: number }>
   localGames?: () => Promise<PcGame[]>
-  launch?: (url: string) => Promise<boolean>
+  launch?: (url: string, title?: string) => Promise<boolean>
+  appVersion?: () => Promise<string>
+  showBox?: () => Promise<void>
+  backToGame?: () => Promise<void>
+  setConsoleMode?: (on: boolean) => Promise<void>
+  setAutostart?: (on: boolean) => Promise<void>
+  onGame?: (cb: (d: { playing: boolean; title?: string }) => void) => void
   launchers?: () => Promise<Record<string, boolean>>
   installLauncher?: (name: string) => Promise<"ok" | "page" | "busy" | "error">
   onDownload?: (cb: (d: { name: string; p: number }) => void) => void
@@ -59,7 +65,7 @@ export async function getPcGames(): Promise<PcGame[]> {
   }
 }
 export async function launchPcGame(g: PcGame) {
-  return (await window.pilotboxNative?.launch?.(g.launch).catch(() => false)) ?? false
+  return (await window.pilotboxNative?.launch?.(g.launch, g.title).catch(() => false)) ?? false
 }
 /** jogo na nuvem: na app de PC abre numa janela da box; no Android abre no browser do telemóvel */
 export async function openCloudGame(url: string): Promise<boolean> {

@@ -9,10 +9,12 @@ export type ConsoleSettings = {
   deadzone: number // 5..35 (%)
   minutes: number // duração dos jogos
   saver: boolean // protetor de ecrã
+  consoleMode: boolean // Modo Consola (app de PC): esconde o Windows, só se vê a Pilotbox
+  autostart: boolean // abrir a Pilotbox quando o PC liga
 }
 
 const KEY = "playbox:settings"
-const DEFAULTS: ConsoleSettings = { volume: 70, sfx: true, scale: 100, vibrate: true, deadzone: 15, minutes: 3, saver: true }
+const DEFAULTS: ConsoleSettings = { volume: 70, sfx: true, scale: 100, vibrate: true, deadzone: 15, minutes: 3, saver: true, consoleMode: false, autostart: false }
 
 function load(): ConsoleSettings {
   try {
