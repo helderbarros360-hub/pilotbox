@@ -7,7 +7,7 @@ import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
-import { GENRES, type Genre, STORE, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
+import { GENRES, type Genre, STORE, artCache, artFor, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
 import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
@@ -230,9 +230,20 @@ function Avatar({ i, size = 6, ring = false }: { i: number; size?: number; ring?
     </span>
   )
 }
-function ItemArt({ it, big = false }: { it: Item; big?: boolean }) {
-  // imagens oficiais quando existem; se não carregarem, fica o ícone por baixo
-  const hide = (e: React.SyntheticEvent<HTMLImageElement>) => ((e.target as HTMLImageElement).style.display = "none")
+function ItemArt({ it: it0, big = false }: { it: Item; big?: boolean }) {
+  // imagens oficiais quando existem; se faltar ou não carregar, vai buscá-la ao Steam/Epic; senão fica o ícone por baixo
+  useStore(artCache)
+  const [bad, setBad] = useState("")
+  const game = it0.kind === "pc" || it0.kind === "cloud"
+  const steamId = it0.pc?.appid ?? Number(/steam\/apps\/(\d+)/.exec(it0.cover ?? "")?.[1]) ?? undefined
+  const needs = game && !it0.logo && (!it0.cover || bad === it0.cover)
+  const fetched = needs ? artFor(it0.title, it0.pc?.slug, steamId || undefined) : undefined
+  const it = needs ? { ...it0, cover: fetched && fetched !== bad ? fetched : undefined } : it0
+  const hide = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.target as HTMLImageElement
+    if (game && img.getAttribute("src") === it0.cover) return setBad(it0.cover)
+    img.style.display = "none"
+  }
   return (
     <span className="absolute inset-0 overflow-hidden" style={{ background: it.bg }}>
       <span className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(255,255,255,.25),transparent_55%)]" />
@@ -254,7 +265,8 @@ const KNOWN_ART: [RegExp, { cover?: string; logo?: string }][] = [
 ]
 function PcArt({ g, big = false }: { g: PcGame; big?: boolean }) {
   const known = KNOWN_ART.find(([r]) => r.test(g.title))?.[1]
-  const cover = g.image ?? known?.cover
+  useStore(artCache)
+  const cover = g.image ?? known?.cover ?? artFor(g.title)
   const logo = !cover ? known?.logo : undefined
   const hue = [...g.title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
   return (

@@ -51,13 +51,15 @@ export type Item = {
 
 // logótipo oficial de um site (serviço de ícones da Google, que vai buscar o ícone ao próprio site)
 export const siteLogo = (domain: string) => `https://www.google.com/s2/favicons?domain=${domain}&sz=256`
+/** logótipo oficial da marca (Simple Icons), em branco */
+export const brandLogo = (slug: string) => `https://cdn.simpleicons.org/${slug}/ffffff`
 /** abre o jogo diretamente no GeForce NOW (a pessoa entra uma vez na conta NVIDIA; fica guardada neste aparelho) */
 export const gfnLink = (gameId: number) => `https://play.geforcenow.com/games?game-id=${gameId}`
 export const steamCover = (appid: number) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`
 
 export const STORE: Item[] = [
   {
-    id: "futebol", genre: "desporto",
+    id: "futebol", genre: "desporto", cover: "/covers/futebol.svg",
     title: "Futebol",
     kind: "game",
     ready: true,
@@ -68,11 +70,11 @@ export const STORE: Item[] = [
     bg: "linear-gradient(135deg,#1f8a43,#0d4f25)",
     icon: "⚽",
   },
-  { id: "corrida", genre: "corridas", title: "Corrida", kind: "game", ready: true, sub: "Corridas · 1 a 8 jogadores", desc: "Corridas de carrinhos vistos de cima: 3 voltas, cada um por si. Cuidado com a relva, que trava!", players: "1–8 jogadores", size: "9 KB", bg: "linear-gradient(135deg,#ff5d5d,#7a1f2b)", icon: "🏎️" },
-  { id: "tanques", genre: "acao", title: "Tanques", kind: "game", ready: true, sub: "Ação · 2 a 8 jogadores", desc: "Batalha de tanques numa arena com obstáculos, equipa contra equipa. As balas fazem ricochete! A primeira equipa a 10 pontos ganha.", players: "2–8 jogadores", size: "10 KB", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
-  { id: "desenhar", genre: "festa", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
+  { id: "corrida", genre: "corridas", cover: "/covers/corrida.svg", title: "Corrida", kind: "game", ready: true, sub: "Corridas · 1 a 8 jogadores", desc: "Corridas de carrinhos vistos de cima: 3 voltas, cada um por si. Cuidado com a relva, que trava!", players: "1–8 jogadores", size: "9 KB", bg: "linear-gradient(135deg,#ff5d5d,#7a1f2b)", icon: "🏎️" },
+  { id: "tanques", genre: "acao", cover: "/covers/tanques.svg", title: "Tanques", kind: "game", ready: true, sub: "Ação · 2 a 8 jogadores", desc: "Batalha de tanques numa arena com obstáculos, equipa contra equipa. As balas fazem ricochete! A primeira equipa a 10 pontos ganha.", players: "2–8 jogadores", size: "10 KB", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
+  { id: "desenhar", genre: "festa", cover: "/covers/desenhar.svg", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
   {
-    id: "fortnite", genre: "tiros", logo: siteLogo("fortnite.com"), epicSlug: "fortnite", epicApp: "Fortnite",
+    id: "fortnite", genre: "tiros", logo: siteLogo("fortnite.com"), cover: "https://cdn1.epicgames.com/offer/fn/FNBR_43-00_MSEE_KeyArt_FN_Logo_EGS_Launcher_Blade_2560x1440_2560x1440-b575b2bd2d0d4892b520b4262617de93?resize=1&w=640", epicSlug: "fortnite", epicApp: "Fortnite",
     title: "Fortnite",
     kind: "cloud",
     ready: true,
@@ -100,7 +102,7 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   {
-    id: "xbox", logo: siteLogo("xbox.com"),
+    id: "xbox", logo: brandLogo("xbox"),
     title: "Xbox Cloud Gaming",
     kind: "app",
     ready: true,
@@ -113,11 +115,11 @@ export const STORE: Item[] = [
     url: "https://www.xbox.com/play",
     needsPad: true,
   },
-  { id: "youtube", logo: siteLogo("youtube.com"), title: "YouTube", kind: "app", media: true, ready: true, sub: "Vídeos na TV", desc: "Pesquisa e vê qualquer vídeo, os vídeos em alta e os teus canais, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#ff0033,#6b0015)", icon: "▶️", url: "https://www.youtube.com/tv" },
-  { id: "twitch", logo: siteLogo("twitch.tv"), title: "Twitch", kind: "app", media: true, ready: true, sub: "Diretos de jogos", desc: "Diretos dos teus streamers preferidos, dentro da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#9146ff,#2b0d66)", icon: "📺", url: "https://www.twitch.tv" },
-  { id: "spotify", logo: siteLogo("spotify.com"), title: "Spotify", kind: "app", media: true, ready: true, sub: "Música enquanto jogas", desc: "Ouve as playlists mais populares enquanto jogas, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#1db954,#0b3d1c)", icon: "🎵", url: "https://open.spotify.com" },
+  { id: "youtube", logo: brandLogo("youtube"), title: "YouTube", kind: "app", media: true, ready: true, sub: "Vídeos na TV", desc: "Pesquisa e vê qualquer vídeo, os vídeos em alta e os teus canais, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#ff0033,#6b0015)", icon: "▶️", url: "https://www.youtube.com/tv" },
+  { id: "twitch", logo: brandLogo("twitch"), title: "Twitch", kind: "app", media: true, ready: true, sub: "Diretos de jogos", desc: "Diretos dos teus streamers preferidos, dentro da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#9146ff,#2b0d66)", icon: "📺", url: "https://www.twitch.tv" },
+  { id: "spotify", logo: brandLogo("spotify"), title: "Spotify", kind: "app", media: true, ready: true, sub: "Música enquanto jogas", desc: "Ouve as playlists mais populares enquanto jogas, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#1db954,#0b3d1c)", icon: "🎵", url: "https://open.spotify.com" },
   {
-    id: "gfn", logo: siteLogo("nvidia.com"),
+    id: "gfn", logo: brandLogo("nvidia"),
     title: "GeForce NOW",
     kind: "cloud",
     ready: true,
@@ -131,8 +133,8 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   // ---- lojas de jogos para PC: instalam-se e abrem a partir da box (app de computador)
-  { id: "steam", logo: siteLogo("steampowered.com"), title: "Steam", kind: "app", ready: true, sub: "Loja de jogos", desc: "A loja do Steam dentro da Pilotbox: vê os jogos, os grátis e adiciona-os à tua conta. Para descarregar jogos para este PC, abre as opções (☰) e instala o Steam — os jogos instalados aparecem sozinhos no início da box.", players: "—", size: "≈ 2 MB + jogos", bg: "linear-gradient(135deg,#1b2838,#0b141e)", icon: "🎮" },
-  { id: "epic", logo: siteLogo("epicgames.com"), title: "Epic Games", kind: "app", ready: true, sub: "Loja de jogos", desc: "A loja da Epic Games dentro da Pilotbox: apanha os jogos grátis de cada semana para a tua conta. Para descarregar jogos para este PC, abre as opções (☰) e instala a Epic — os jogos instalados aparecem sozinhos no início da box.", players: "—", size: "≈ 150 MB + jogos", bg: "linear-gradient(135deg,#2a2a2a,#0d0d0d)", icon: "🛒" },
+  { id: "steam", logo: brandLogo("steam"), title: "Steam", kind: "app", ready: true, sub: "Loja de jogos", desc: "A loja do Steam dentro da Pilotbox: vê os jogos, os grátis e adiciona-os à tua conta. Para descarregar jogos para este PC, abre as opções (☰) e instala o Steam — os jogos instalados aparecem sozinhos no início da box.", players: "—", size: "≈ 2 MB + jogos", bg: "linear-gradient(135deg,#1b2838,#0b141e)", icon: "🎮" },
+  { id: "epic", logo: brandLogo("epicgames"), title: "Epic Games", kind: "app", ready: true, sub: "Loja de jogos", desc: "A loja da Epic Games dentro da Pilotbox: apanha os jogos grátis de cada semana para a tua conta. Para descarregar jogos para este PC, abre as opções (☰) e instala a Epic — os jogos instalados aparecem sozinhos no início da box.", players: "—", size: "≈ 150 MB + jogos", bg: "linear-gradient(135deg,#2a2a2a,#0d0d0d)", icon: "🛒" },
   // ---- jogos grátis para PC (descarregam pelo Steam, a partir da box)
   ...([
     [1097150, "Fall Guys", "Corridas de obstáculos malucas com 32 jogadores.", "Festa · online", "🫘", "#ff4fa3"],
@@ -291,4 +293,50 @@ export function mergePc(lists: Item[][]) {
     else if (!prev.genre && it.genre) out.set(k, { ...prev, genre: it.genre })
   }
   return [...out.values()].sort((a, b) => Number(!!b.pc?.owned) - Number(!!a.pc?.owned) || a.title.localeCompare(b.title))
+}
+
+// ---- capas oficiais que faltam: a box pergunta ao servidor (Steam/Epic) e guarda neste aparelho
+const ART_KEY = "playbox:art"
+const artLoad = (): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(ART_KEY) || "{}")
+  } catch {
+    return {}
+  }
+}
+export const artCache = createStore<Record<string, string>>(artLoad())
+const asked = new Set<string>()
+const queue: { key: string; title: string; slug?: string; appid?: number }[] = []
+let running = 0
+function pump() {
+  while (running < 3 && queue.length) {
+    const job = queue.shift()!
+    running++
+    fetch(`/api/art?t=${encodeURIComponent(job.title)}${job.slug ? `&slug=${encodeURIComponent(job.slug)}` : ""}${job.appid ? `&appid=${job.appid}` : ""}`)
+      .then((r) => r.json())
+      .then((d: { cover?: string }) => {
+        const next = { ...artCache.get(), [job.key]: d.cover || "" }
+        artCache.set(next)
+        try {
+          localStorage.setItem(ART_KEY, JSON.stringify(next))
+        } catch {}
+      })
+      .catch(() => {})
+      .finally(() => {
+        running--
+        pump()
+      })
+  }
+}
+/** capa oficial para um jogo sem imagem ("" = não há) */
+export function artFor(title: string, slug?: string, appid?: number): string | undefined {
+  const key = title.toLowerCase() + (appid ? `#${appid}` : "")
+  const have = artCache.get()[key]
+  if (have !== undefined) return have || undefined
+  if (!asked.has(key)) {
+    asked.add(key)
+    queue.push({ key, title, slug, appid })
+    pump()
+  }
+  return undefined
 }

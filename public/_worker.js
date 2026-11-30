@@ -24,6 +24,7 @@ export default {
     if (url.pathname === "/api/epic/free") return epicFree()
     if (url.pathname === "/api/gfn/games") return gfnGames()
     if (url.pathname === "/api/steam/free") return steamFree()
+    if (url.pathname === "/api/art") return gameArt(url.searchParams.get("t") || "", url.searchParams.get("slug") || "", Number(url.searchParams.get("appid")) || 0)
     const res = await env.ASSETS.fetch(request)
     if (res.status === 404 && request.method === "GET" && !url.pathname.includes(".")) return env.ASSETS.fetch(new Request(new URL("/", url), request))
     return res
@@ -168,7 +169,7 @@ async function gfnGames() {
 // ---------------------------------------------------------------- jogos grátis mais jogados do Steam
 async function steamFree() {
   const cache = caches.default
-  const key = new Request("https://pilotbox.cache/steam-free-v2")
+  const key = new Request("https://pilotbox.cache/steam-free-v3")
   const hit = await cache.match(key)
   if (hit) return hit
   const items = []
@@ -181,7 +182,7 @@ async function steamFree() {
         if (genre && !prev.genre) prev.genre = genre
         continue
       }
-      items.push({ appid, title: String(it.name).replace(/[®™]/g, "").trim(), cover: String(it.logo || "").replace(/capsule_sm_120\.jpg.*$/, "header.jpg"), genre })
+      items.push({ appid, title: String(it.name).replace(/[®™]/g, "").trim(), cover: `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/header.jpg`, genre })
     }
   }
   const q = (extra) => fetch(`https://store.steampowered.com/search/results/?category1=998&filter=topsellers&json=1&cc=PT&l=portuguese&${extra}`).then((r) => r.json())
@@ -194,5 +195,40 @@ async function steamFree() {
   } catch {}
   const res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=43200" } })
   if (items.length) await cache.put(key, res.clone())
+  return res
+}
+
+// ---------------------------------------------------------------- capa oficial de um jogo (Epic pelo nome da página, senão Steam)
+async function gameArt(title, slug, appid) {
+  title = title.slice(0, 120)
+  slug = slug.replace(/[^\w-]/g, "").slice(0, 80)
+  const cache = caches.default
+  const key = new Request(`https://pilotbox.cache/art-v2/${encodeURIComponent(title.toLowerCase())}/${slug}/${appid}`)
+  const hit = await cache.match(key)
+  if (hit) return hit
+  const norm = (t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, "")
+  let cover = ""
+  try {
+    if (slug) {
+      const r = await fetch(`https://store.epicgames.com/pt-PT/p/${slug}`, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "accept-language": "pt-PT" } })
+      const m = /property="og:image" content="([^"]+)"/.exec(await r.text())
+      if (m) cover = m[1] + (m[1].includes("?") ? "" : "?resize=1&w=640")
+    }
+    if (!cover && !appid && title) {
+      const r = await fetch(`https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(title)}&cc=PT&l=portuguese`)
+      const d = await r.json()
+      const items = d.items || []
+      const it = items.find((x) => norm(x.name) === norm(title)) || items.find((x) => norm(x.name).startsWith(norm(title)))
+      if (it?.id) appid = it.id
+    }
+    if (!cover && appid) {
+      // a imagem oficial do Steam (os jogos novos têm um endereço com código, por isso pergunta-se ao Steam)
+      const r = await fetch(`https://store.steampowered.com/api/appdetails?appids=${appid}&filters=basic&cc=PT`)
+      const d = await r.json()
+      cover = d?.[appid]?.data?.header_image || ""
+    }
+  } catch {}
+  const res = new Response(JSON.stringify({ cover }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=604800" } })
+  await cache.put(key, res.clone())
   return res
 }
