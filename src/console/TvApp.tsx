@@ -14,7 +14,7 @@ import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, fullAppOpen, onAppUpdate, getLaunchers, getPcGames, installLauncher, onLauncherDownload, openLauncher, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { FULL_APPS, fullAppOpen, onAppUpdate, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -1391,24 +1391,27 @@ export default function TvApp() {
   useEffect(() => {
     onAppUpdate(() => toast("Há uma versão nova da Pilotbox · instala-se sozinha quando fechares a app", "#19e3b1", <Download className="size-[2.2vh]" />))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  async function activateLauncher(it: Item) {
-    if (nativePlatform() !== "desktop") {
+  const isLauncher = (it: Item) => it.id === "steam" || it.id === "epic"
+  // ✕ = abre a loja DENTRO da box
+  function activateLauncher(it: Item) {
+    if (!library.get().includes(it.id)) addToLibrary(it.id)
+    touch(it.id)
+    if (!isNativeApp()) {
       sfx.no()
-      return toast(`${it.title} só funciona na Pilotbox para computador (Windows)`, "#ffb84d")
+      return toast(`A loja ${it.title} abre dentro da box na app da Pilotbox (computador ou Android)`, "#ffb84d")
     }
+    sfx.select()
+    toast(`A abrir a loja ${it.title}… para voltar, carrega no botão do meio`, "#19e3b1")
+    openFullApp(it.id)
+  }
+  // opção do menu: instalar o programa no PC (só é preciso para descarregar os jogos para este computador)
+  async function installLauncherOnPc(it: Item) {
+    if (nativePlatform() !== "desktop") return toast("Isto só existe na Pilotbox para computador (Windows)", "#ffb84d")
     if (!window.pilotboxNative?.installLauncher) {
       sfx.no()
       return toast("Atualiza a app da Pilotbox para usar isto: descarrega outra vez em pilotbox.pages.dev e instala por cima", "#ffb84d", <Download className="size-[2.2vh]" />)
     }
-    if (!library.get().includes(it.id)) addToLibrary(it.id)
-    touch(it.id)
-    const has = (await getLaunchers())[it.id]
-    if (has) {
-      sfx.select()
-      toast(`A abrir ${it.title}… os jogos que instalares aparecem no início da box`, "#19e3b1")
-      openLauncher(it.id)
-      return
-    }
+    if ((await getLaunchers())[it.id]) return toast(`${it.title} já está instalado neste PC · os jogos instalados aparecem no início da box`, "#19e3b1")
     if (launchDl.current[it.id] !== undefined) return toast(`${it.title} já está a descarregar…`)
     launchDl.current[it.id] = 0
     sfx.select()
@@ -1424,7 +1427,7 @@ export default function TvApp() {
   function activate(it: Item) {
     const have = library.get().includes(it.id)
     if (!it.ready) return sfx.no()
-    if (it.id === "steam" || it.id === "epic") return void activateLauncher(it)
+    if (isLauncher(it)) return activateLauncher(it)
     if (it.kind === "game") {
       if (have) {
         touch(it.id)
@@ -2155,7 +2158,7 @@ export default function TvApp() {
       }
     }
   }
-  const itemOpts = (it: Item) => [it.kind === "game" ? "Jogar" : "Abrir", "Ver na loja", it.kind === "game" ? "Desinstalar" : "Remover do início", "Cancelar"]
+  const itemOpts = (it: Item) => [it.kind === "game" ? "Jogar" : "Abrir", "Ver na loja", it.kind === "game" ? "Desinstalar" : "Remover do início", ...(isLauncher(it) ? [`Instalar ${it.title} no PC (para descarregar jogos)`] : []), "Cancelar"]
   function navItemMenu(ps: Press[]) {
     const u = ui.current
     const m = u.itemMenu
@@ -2182,6 +2185,7 @@ export default function TvApp() {
     u.overlay = null
     if (!it) return
     if (f === 0) activate(it)
+    if (f === 3 && isLauncher(it)) installLauncherOnPc(it)
     if (f === 1) {
       openStore(0)
       u.st.zone = "detail"

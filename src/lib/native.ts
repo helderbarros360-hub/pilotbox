@@ -85,6 +85,9 @@ export const FULL_APPS: Record<string, { url: string; ua?: string }> = {
   youtube: { url: "https://www.youtube.com/tv", ua: "Mozilla/5.0 (PS4; Leanback Shell) Cobalt/25.lts.40.1035033; compatible; Pilotbox/1.0" },
   spotify: { url: "https://open.spotify.com" },
   twitch: { url: "https://www.twitch.tv" },
+  // as lojas abrem dentro da box (a versão do site), não o programa instalado no PC
+  epic: { url: "https://store.epicgames.com/pt-PT/free-games" },
+  steam: { url: "https://store.steampowered.com/?l=portuguese" },
 }
 
 let appOpen = false
