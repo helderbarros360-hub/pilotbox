@@ -57,6 +57,12 @@ export const brandLogo = (slug: string) => `https://cdn.simpleicons.org/${slug}/
 export const gfnLink = (gameId: number) => `https://play.geforcenow.com/games?game-id=${gameId}`
 export const steamCover = (appid: number) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`
 
+// imagens oficiais atuais (da loja da Epic; o Rocket League já não está à venda no Steam, a capa de lá é antiga)
+const RL_ART = "https://cdn1.epicgames.com/offer/9773aa1aa54f4f7b80e44bef04986cea/EGS_RocketLeague_PsyonixLLC_S1_2560x1440-636e2be15bbf463abd0c4d92fb7871a5?resize=1&w=640"
+export const OFFICIAL_ART: [RegExp, string][] = [
+  [/^rocket league/i, RL_ART],
+  [/^fortnite$/i, "https://cdn1.epicgames.com/offer/fn/FNBR_43-00_MSEE_KeyArt_FN_Logo_EGS_Launcher_Blade_2560x1440_2560x1440-b575b2bd2d0d4892b520b4262617de93?resize=1&w=640"],
+]
 export const STORE: Item[] = [
   {
     id: "futebol", genre: "desporto", cover: "/covers/futebol.svg",
@@ -88,7 +94,7 @@ export const STORE: Item[] = [
     needsPad: true,
   },
   {
-    id: "rocketleague", genre: "desporto", cover: steamCover(252950), logo: siteLogo("rocketleague.com"), epicSlug: "rocket-league", epicApp: "Sugar",
+    id: "rocketleague", genre: "desporto", cover: RL_ART, logo: siteLogo("rocketleague.com"), epicSlug: "rocket-league", epicApp: "Sugar",
     title: "Rocket League",
     kind: "cloud",
     ready: true,
@@ -277,7 +283,7 @@ export function pcItem(src: "steam" | "epic", o: { title: string; cover?: string
     size: "—",
     bg: `linear-gradient(135deg,hsl(${hue} 65% 40%),hsl(${(hue + 40) % 360} 60% 14%))`,
     icon: "🎮",
-    cover: o.cover,
+    cover: OFFICIAL_ART.find(([r]) => r.test(o.title))?.[1] ?? o.cover,
     needsPad: false,
     genre: o.genre,
     pc: { src, appid: o.appid, app: o.app, owned: o.owned, slug: o.slug },

@@ -7,7 +7,7 @@ import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
-import { GENRES, type Genre, STORE, artCache, artFor, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
+import { GENRES, OFFICIAL_ART, type Genre, STORE, artCache, artFor, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
 import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
@@ -259,7 +259,8 @@ function ItemArt({ it: it0, big = false }: { it: Item; big?: boolean }) {
 }
 // imagens oficiais de jogos conhecidos que estejam instalados sem capa (ex.: pela Epic)
 const KNOWN_ART: [RegExp, { cover?: string; logo?: string }][] = [
-  [/rocket league/i, { cover: steamCover(252950) }],
+  [/rocket league/i, { cover: OFFICIAL_ART[0][1] }],
+  [/^fortnite$/i, { cover: OFFICIAL_ART[1][1] }],
   [/^fortnite$/i, { logo: siteLogo("fortnite.com") }],
   [/fall guys/i, { cover: steamCover(1097150) }],
 ]
