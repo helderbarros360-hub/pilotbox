@@ -22,6 +22,7 @@ export default {
     if (url.pathname === "/api/health") return json({ ok: true })
     if (url.pathname.startsWith("/api/yt/")) return youtube(url, env)
     if (url.pathname === "/api/epic/free") return epicFree()
+    if (url.pathname === "/api/gfn/games") return gfnGames()
     const res = await env.ASSETS.fetch(request)
     if (res.status === 404 && request.method === "GET" && !url.pathname.includes(".")) return env.ASSETS.fetch(new Request(new URL("/", url), request))
     return res
@@ -136,6 +137,29 @@ async function epicFree() {
     items = []
   }
   const res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=3600" } })
+  if (items.length) await cache.put(key, res.clone())
+  return res
+}
+
+// ---------------------------------------------------------------- jogos que dá para jogar no GeForce NOW (lista pública da NVIDIA)
+async function gfnGames() {
+  const cache = caches.default
+  const key = new Request("https://pilotbox.cache/gfn-games-v1")
+  const hit = await cache.match(key)
+  if (hit) return hit
+  let items = []
+  try {
+    const r = await fetch("https://static.nvidiagrid.net/supported-public-game-list/locales/gfnpc-en-US.json")
+    const d = await r.json()
+    for (const g of d) {
+      if (g.status !== "AVAILABLE") continue
+      const steam = Number(/app\/(\d+)/.exec(g.steamUrl || "")?.[1]) || undefined
+      items.push({ id: g.id, title: String(g.title).replace(/[®™]/g, "").trim(), store: g.store, steam, free: (g.genres || []).includes("Free To Play"), genre: (g.genres || []).find((x) => x !== "Free To Play") || "" })
+    }
+  } catch {
+    items = []
+  }
+  const res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=43200" } })
   if (items.length) await cache.put(key, res.clone())
   return res
 }

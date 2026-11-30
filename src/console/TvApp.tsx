@@ -7,7 +7,7 @@ import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
-import { STORE, addToLibrary, download, library, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
+import { STORE, addToLibrary, download, gfnItems, library, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
 import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
@@ -34,7 +34,7 @@ const PC_MATCH: Record<string, RegExp> = { fortnite: /^fortnite$/i, rocketleague
 
 const COLORS = ["#ff5d5d", "#4dabff", "#5ee08a", "#ffb84d", "#c77dff", "#4de0d6", "#ff7ac6", "#e6e6e6"]
 const SAVER_AFTER = 120_000
-const byId = (id: string) => STORE.find((x) => x.id === id)
+const byId = (id: string) => STORE.find((x) => x.id === id) ?? gfnItems.get().find((x) => x.id === id)
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
 
 // teclado no ecrã
@@ -79,7 +79,13 @@ const STORE_CATS = ["Destaques", "Jogos", "Na nuvem", "Apps"] as const
 // os jogos de PC (Steam) ficam escondidos até a loja do PC estar pronta
 const SHOWN = STORE.filter((x) => x.kind !== "pc")
 const storeList = (cat: number) =>
-  cat === 0 ? [...SHOWN].sort((a, b) => Number(b.ready) - Number(a.ready)) : cat === 1 ? SHOWN.filter((x) => x.kind === "game") : cat === 2 ? SHOWN.filter((x) => x.kind === "cloud") : SHOWN.filter((x) => x.kind === "app")
+  cat === 0
+    ? [...SHOWN].sort((a, b) => Number(b.ready) - Number(a.ready))
+    : cat === 1
+      ? SHOWN.filter((x) => x.kind === "game")
+      : cat === 2
+        ? [...SHOWN.filter((x) => x.kind === "cloud"), ...gfnItems.get()]
+        : SHOWN.filter((x) => x.kind === "app")
 
 // definições
 type Row =
@@ -215,7 +221,7 @@ function ItemArt({ it, big = false }: { it: Item; big?: boolean }) {
           <img src={it.logo} alt="" className="h-full w-full object-contain drop-shadow-2xl" onError={(e) => (((e.target as HTMLImageElement).parentElement as HTMLElement).style.display = "none")} />
         </span>
       )}
-      {it.cover && <img src={it.cover} alt="" className={`absolute inset-0 h-full w-full object-cover ${big ? "opacity-90" : ""}`} onError={hide} />}
+      {it.cover && <img src={it.cover} alt="" loading="lazy" className={`absolute inset-0 h-full w-full object-cover ${big ? "opacity-90" : ""}`} onError={hide} />}
     </span>
   )
 }
@@ -257,6 +263,10 @@ export default function TvApp() {
   const nav = useNavigate()
   const cfg = useStore(settings)
   const lib = useStore(library)
+  useStore(gfnItems) // a loja redesenha quando chega a lista do GeForce NOW
+  useEffect(() => {
+    refreshGfn()
+  }, [])
   const users = useStore(profiles)
   const meId = useStore(current)
   const customs = useStore(customWallpaper)

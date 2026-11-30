@@ -25,6 +25,8 @@ export type Item = {
 
 // logótipo oficial de um site (serviço de ícones da Google, que vai buscar o ícone ao próprio site)
 export const siteLogo = (domain: string) => `https://www.google.com/s2/favicons?domain=${domain}&sz=256`
+/** abre o jogo diretamente no GeForce NOW (a pessoa entra uma vez na conta NVIDIA; fica guardada neste aparelho) */
+export const gfnLink = (gameId: number) => `https://play.geforcenow.com/games?game-id=${gameId}`
 export const steamCover = (appid: number) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`
 
 export const STORE: Item[] = [
@@ -48,13 +50,13 @@ export const STORE: Item[] = [
     title: "Fortnite",
     kind: "cloud",
     ready: true,
-    sub: "Na nuvem · Xbox Cloud Gaming",
-    desc: "Grátis na nuvem pelo Xbox Cloud Gaming, sem Game Pass: só precisas de uma conta Microsoft e de um comando PS4/PS5/Xbox ligado a este aparelho. Se o tiveres instalado no PC, a box abre a tua versão.",
+    sub: "Na nuvem · GeForce NOW",
+    desc: "Joga dentro da Pilotbox, sem instalar nada — no PC, no telemóvel ou na TV. Da primeira vez entras na conta NVIDIA (grátis) e ligas a tua conta Epic Games; depois fica guardado neste aparelho e abre logo o Fortnite.",
     players: "Online · até 100",
     size: "Nuvem",
     bg: "linear-gradient(135deg,#7b2ff7,#1d0a4a)",
     icon: "🪂",
-    url: "https://www.xbox.com/pt-PT/play/games/fortnite/BT5P2X999VH2",
+    url: gfnLink(100013311),
     needsPad: true,
   },
   {
@@ -63,7 +65,7 @@ export const STORE: Item[] = [
     kind: "cloud",
     ready: true,
     sub: "Na nuvem · GeForce NOW",
-    desc: "Futebol com carros! Grátis na Epic Games. Joga na nuvem pelo GeForce NOW (precisa de conta NVIDIA grátis e de ligar a conta Epic) ou, se o tiveres instalado no PC, a box abre-o diretamente.",
+    desc: "Futebol com carros! Grátis na Epic Games. Joga dentro da Pilotbox pelo GeForce NOW: da primeira vez entras na conta NVIDIA (grátis) e ligas a conta Epic; depois abre logo o jogo.",
     players: "Online · 1–4 no ecrã",
     size: "Nuvem",
     bg: "linear-gradient(135deg,#1e88ff,#ff7a00)",
@@ -83,20 +85,6 @@ export const STORE: Item[] = [
     bg: "linear-gradient(135deg,#107c10,#0a3d0a)",
     icon: "☁️",
     url: "https://www.xbox.com/play",
-    needsPad: true,
-  },
-  {
-    id: "gfn", logo: siteLogo("nvidia.com"),
-    title: "GeForce NOW",
-    kind: "app",
-    ready: true,
-    sub: "Os teus jogos da Steam e Epic",
-    desc: "Joga na nuvem os jogos que já tens na Steam ou na Epic Games. Tem uma versão grátis com filas de espera. Precisa de comando.",
-    players: "Depende do jogo",
-    size: "Nuvem",
-    bg: "linear-gradient(135deg,#76b900,#2c4a00)",
-    icon: "🎮",
-    url: "https://play.geforcenow.com",
     needsPad: true,
   },
   { id: "youtube", logo: siteLogo("youtube.com"), title: "YouTube", kind: "app", media: true, ready: true, sub: "Vídeos na TV", desc: "Pesquisa e vê qualquer vídeo, os vídeos em alta e os teus canais, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#ff0033,#6b0015)", icon: "▶️", url: "https://www.youtube.com/tv" },
@@ -193,4 +181,51 @@ export async function download(id: string, onProgress: (p: number) => void) {
   })
   await job
   addToLibrary(id)
+}
+
+// ---- jogos do GeForce NOW (vêm da lista oficial da NVIDIA; guardados para abrir mais depressa)
+export type GfnGame = { id: number; title: string; store: string; steam?: number; free: boolean; genre: string }
+const GFN_KEY = "playbox:gfn"
+export function gfnItem(g: GfnGame): Item {
+  const hue = [...g.title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
+  return {
+    id: `gfn-${g.id}`,
+    title: g.title,
+    kind: "cloud",
+    ready: true,
+    sub: `Na nuvem · ${g.free ? "Grátis" : "Precisas de o ter"} · ${g.store}`,
+    desc: `${g.title} a correr na nuvem, dentro da Pilotbox, sem instalar nada.${g.free ? " É grátis." : ` Tens de ter o jogo na tua conta ${g.store}.`} Da primeira vez entras na conta NVIDIA (grátis) e ligas a conta ${g.store}; depois fica guardado neste aparelho.`,
+    players: g.genre || "Online",
+    size: "Nuvem",
+    bg: `linear-gradient(135deg,hsl(${hue} 65% 40%),hsl(${(hue + 40) % 360} 60% 14%))`,
+    icon: "☁️",
+    url: gfnLink(g.id),
+    needsPad: true,
+    cover: g.steam ? steamCover(g.steam) : undefined,
+    tags: "gfn",
+  }
+}
+function loadGfn(): Item[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(GFN_KEY) || "null")
+    if (Array.isArray(v)) return v.map(gfnItem)
+  } catch {}
+  return []
+}
+export const gfnItems = createStore<Item[]>(loadGfn())
+const SKIP = /^(fortnite|rocket league)$/i
+export async function refreshGfn() {
+  try {
+    const r = await fetch("/api/gfn/games")
+    const d = (await r.json()) as { items: GfnGame[] }
+    const list = d.items.filter((g) => !SKIP.test(g.title)).sort((a, b) => Number(b.free) - Number(a.free) || a.title.localeCompare(b.title))
+    if (!list.length) return
+    // guarda só o essencial dos grátis + os que estão na biblioteca
+    const lib = new Set(library.get())
+    const keep = list.filter((g) => g.free || lib.has(`gfn-${g.id}`))
+    try {
+      localStorage.setItem(GFN_KEY, JSON.stringify(keep))
+    } catch {}
+    gfnItems.set(keep.map(gfnItem))
+  } catch {}
 }
