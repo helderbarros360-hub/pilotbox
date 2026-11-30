@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
-import { Bell, Bluetooth, Camera, Trophy as TrophyIcon, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { Bell, Bluetooth, Camera, Lock, Trophy as TrophyIcon, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
 import { BUTTONS, EMPTY_PAD, PhoneLink, TvHost, clearKeys, fixPad, isLocal, type OnlinePlayer, type ToPhone, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
 import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
@@ -28,7 +28,7 @@ const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: 
 const kbRows = (p: KbPurpose) => (p === "email" || p === "password" ? KB_ROWS.map((r) => r.replace("ç", "@")) : KB_ROWS)
 const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
-type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "captures" | "trophies" | "lobby" | "game" | "end"
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "signup" | "verify" | "captures" | "trophies" | "chat" | "notifs" | "profile" | "lobby" | "game" | "end"
 type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite" | "menu" | "playing"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
@@ -175,6 +175,16 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
       { id: "importGames", label: "Trazer jogos que já tenho", kind: "action", hint: "Os jogos instalados pela Epic passam a abrir pela box, sem descarregar" },
       { id: "manageGames", label: "Gerir jogos e apps instalados", kind: "action", hint: "Abre a biblioteca para desinstalar" },
       { id: "clearCache", label: "Limpar ficheiros temporários", kind: "action", hint: "Os jogos e os utilizadores não são apagados" },
+    ],
+  },
+  {
+    name: "Controlo parental",
+    icon: <Lock />,
+    rows: [
+      { id: "setPin", label: "PIN do controlo parental", kind: "action", hint: "4 números · pedido para mudar estas opções" },
+      { id: "pinSettings", label: "Pedir PIN para abrir as Definições", kind: "bool" },
+      { id: "pinStore", label: "Pedir PIN para abrir a loja", kind: "bool" },
+      { id: "dailyLimit", label: "Tempo de jogo por dia (0 = sem limite)", kind: "range", min: 0, max: 300, step: 15, unit: " min" },
     ],
   },
   {
@@ -381,6 +391,9 @@ export default function TvApp() {
     ep: { f: 0 },
     cap: { f: 0, big: "" as string, bigImg: "" as string },
     tro: { f: 0 },
+    chat: { with: "", f: 0 },
+    nf: { f: 0 },
+    pf: { f: 0 },
     fmenu: { id: "", f: 0 },
     invite: null as social.Invite | null,
     inviteF: 0,
@@ -864,6 +877,7 @@ export default function TvApp() {
     const canJoin = !!f && social.isOnline(f.presence) && !!f.presence?.box && f.presence.box !== host.code && !!f.presence.joinable
     return [
       ...(canJoin ? [{ id: "join", label: `Juntar-me ao jogo de ${f!.name}` }] : []),
+      { id: "chat", label: "Mensagens" },
       { id: "invite", label: "Convidar para a minha box" },
       { id: "remove", label: "Remover amigo" },
       { id: "cancel", label: "Cancelar" },
@@ -892,6 +906,7 @@ export default function TvApp() {
     u.overlay = null
     bump()
     if (!f || !id || id === "cancel") return
+    if (id === "chat") return openChat(f.id)
     if (id === "join" && f.presence?.box) {
       sfx.select()
       return joinOnline(f.presence.box)
@@ -1235,13 +1250,16 @@ export default function TvApp() {
     social.onFriendRequest((f) => {
       sfx.join()
       toast(`${f.name} quer ser teu amigo · abre os Amigos`, "#4dabff", <UserPlus className="size-[2.2vh]" />)
+      notify({ icon: "👋", text: `${f.name} quer ser teu amigo`, go: "friends" })
     })
     social.onAccepted((f) => {
       sfx.join()
       toast(`${f.name} aceitou o teu pedido de amizade`, "#19e3b1", <Users className="size-[2.2vh]" />)
+      notify({ icon: "🤝", text: `${f.name} aceitou o teu pedido de amizade`, go: "friends" })
     })
     social.onInvite((i) => {
       sfx.join()
+      notify({ icon: "🎮", text: `${i.name} convidou-te para jogar ${i.gameTitle}`, go: "friends" })
       const u = ui.current
       if (u.screen === "game" || u.screen === "guest" || u.overlay) {
         toast(`${i.name} convidou-te para jogar ${i.gameTitle} · abre os Amigos`, "#4dabff", <Bell className="size-[2.2vh]" />)
@@ -1399,6 +1417,9 @@ export default function TvApp() {
         else if (u.screen === "verify") navVerify(presses)
         else if (u.screen === "captures") navCaptures(presses)
         else if (u.screen === "trophies") navTrophies(presses)
+        else if (u.screen === "chat") navChat(presses)
+        else if (u.screen === "notifs") navNotifs(presses)
+        else if (u.screen === "profile") navProfile(presses)
         else if (u.overlay === "online") navOnlineMenu(presses)
         else if (u.screen === "lobby") navLobby(presses)
         else if (u.screen === "end") navEnd(presses)
@@ -1653,7 +1674,7 @@ export default function TvApp() {
     return [...items.filter((x) => x.media).map((item) => ({ kind: "item" as const, item })), { kind: "apps" }]
   }
   // como na PlayStation: em cima só o início; as apps (YouTube, Spotify…) ficam numa prateleira por baixo
-  const TOP = ["Início", "", "Amigos", "Definições", "Utilizador"]
+  const TOP = ["Início", "", "Amigos", "Notificações", "Definições", "Utilizador"]
 
   function navHome(ps: Press[]) {
     const u = ui.current
@@ -1697,8 +1718,9 @@ export default function TvApp() {
         } else if (p.a) {
           sfx.select()
           if (u.topF === 2) openFriends()
-          if (u.topF === 3) openSettings()
-          if (u.topF === 4) switchUser()
+          if (u.topF === 3) openNotifs()
+          if (u.topF === 4) openSettings()
+          if (u.topF === 5) openProfile()
         }
         continue
       }
@@ -1771,16 +1793,20 @@ export default function TvApp() {
     open("item")
   }
   function openStore(cat: number) {
+    if (settings.get().pinStore && settings.get().pinHash && !pinOk.current) return withPin(true, () => openStore(cat))
     const u = ui.current
     u.st = { cat, zone: "grid", f: 0, detail: null }
     sfx.select()
     go("store")
   }
   function openSettings() {
-    ui.current.se = { sec: 0, zone: "secs", row: 0, kick: 0 }
-    go("settings")
+    withPin(settings.get().pinSettings, () => {
+      ui.current.se = { sec: 0, zone: "secs", row: 0, kick: 0 }
+      go("settings")
+    })
   }
   function switchUser() {
+    pinOk.current = false
     const u = ui.current
     u.userF = Math.max(0, profiles.get().findIndex((p) => p.id === current.get()))
     sfx.select()
@@ -2048,6 +2074,233 @@ export default function TvApp() {
     loadEpic()
   }
 
+  // ---- mensagens com amigos
+  const msgs = useStore(social.messages)
+  const CHAT_QUICK = ["Bora jogar?", "Já vou!", "GG! 🎉", "Agora não posso", "✍️ Escrever…"]
+  function openChat(fid: string) {
+    ui.current.chat = { with: fid, f: 0 }
+    social.markRead(fid)
+    sfx.select()
+    go("chat")
+  }
+  async function chatSend(text: string) {
+    const fid = ui.current.chat.with
+    const ok = await social.sendMessage(fid, text)
+    if (!ok) {
+      sfx.no()
+      return toast("Não consegui enviar a mensagem", "#ff5d5d")
+    }
+    sfx.tick()
+    social.markRead(fid)
+  }
+  function navChat(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.left || p.right) {
+        u.chat.f = clamp(u.chat.f + (p.right ? 1 : -1), 0, CHAT_QUICK.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.a) {
+        if (u.chat.f === CHAT_QUICK.length - 1) {
+          const f = social.friends.get().find((x) => x.id === u.chat.with)
+          ask("field", (v) => v && chatSend(v), { title: `Mensagem para ${f?.name ?? "o teu amigo"}` })
+        } else chatSend(CHAT_QUICK[u.chat.f])
+      }
+      if (p.d) {
+        const f = social.friends.get().find((x) => x.id === u.chat.with)
+        if (f) {
+          u.fmenu = { id: f.id, f: 0 }
+          friendChoose("invite")
+        }
+      }
+      if (p.b) {
+        sfx.back()
+        go("friends")
+      }
+    }
+  }
+  useEffect(() => {
+    social.onMessage((m) => {
+      if (ui.current.screen === "chat" && ui.current.chat.with === m.with) {
+        social.markRead(m.with)
+        sfx.tick()
+        return bump()
+      }
+      sfx.join()
+      toast(`💬 ${m.name}: ${m.text.slice(0, 60)}`, "#4dabff")
+      notify({ icon: "💬", text: `${m.name}: ${m.text.slice(0, 80)}`, go: `chat:${m.with}` })
+    })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- centro de notificações (como o da PS)
+  type Notif = { id: number; icon: string; text: string; at: number; go?: string }
+  const [notifs, setNotifs] = useState<Notif[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("playbox:notifs") || "[]")
+    } catch {
+      return []
+    }
+  })
+  const [notifSeen, setNotifSeen] = useState(() => Number(localStorage.getItem("playbox:notifs-seen") || 0))
+  const notifNew = notifs.filter((n) => n.at > notifSeen).length
+  function notify(n: Omit<Notif, "id" | "at">) {
+    setNotifs((l) => {
+      const next = [{ ...n, id: Date.now() + Math.random(), at: Date.now() }, ...l].slice(0, 50)
+      try {
+        localStorage.setItem("playbox:notifs", JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }
+  function openNotifs() {
+    ui.current.nf = { f: 0 }
+    const now = Date.now()
+    setNotifSeen(now)
+    try {
+      localStorage.setItem("playbox:notifs-seen", String(now))
+    } catch {}
+    sfx.select()
+    go("notifs")
+  }
+  function notifGo(n?: Notif) {
+    if (!n?.go) return
+    if (n.go.startsWith("chat:")) return openChat(n.go.slice(5))
+    if (n.go === "friends") return openFriends()
+    if (n.go === "trophies") return openTrophies()
+    if (n.go === "captures") return openCaptures()
+  }
+  function navNotifs(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.up || p.down) {
+        u.nf.f = clamp(u.nf.f + (p.down ? 1 : -1), 0, Math.max(0, notifs.length - 1))
+        sfx.tick()
+        bump()
+      }
+      if (p.a) notifGo(notifs[u.nf.f])
+      if (p.c) {
+        setNotifs([])
+        try {
+          localStorage.removeItem("playbox:notifs")
+        } catch {}
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+
+  // ---- controlo parental
+  const pinOk = useRef(false) // PIN já pedido nesta sessão (até mudar de utilizador)
+  async function hashPin(pin: string) {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`pilotbox:${pin}`))
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
+  }
+  function withPin(need: boolean, then: () => void) {
+    const h = settings.get().pinHash
+    if (!need || !h || pinOk.current) return then()
+    ask(
+      "field",
+      async (v) => {
+        if ((await hashPin(v.trim())) === h) {
+          pinOk.current = true
+          then()
+        } else {
+          sfx.no()
+          toast("PIN errado", "#ff5d5d")
+        }
+      },
+      { title: "PIN do controlo parental" },
+    )
+  }
+  function setParentPin() {
+    const go2 = () =>
+      ask(
+        "field",
+        async (v) => {
+          const pin = v.trim()
+          if (!pin) {
+            setSetting("pinHash", "")
+            return toast("PIN removido · o controlo parental está desligado")
+          }
+          if (!/^\d{4}$/.test(pin)) return toast("O PIN tem de ter 4 números", "#ffb84d")
+          setSetting("pinHash", await hashPin(pin))
+          pinOk.current = true
+          toast("PIN guardado", "#19e3b1", <Lock className="size-[2.2vh]" />)
+        },
+        { title: "Novo PIN (4 números) · vazio para remover" },
+      )
+    withPin(true, go2)
+  }
+  // tempo de jogo de hoje (por utilizador, neste aparelho)
+  const playMin = useRef(0)
+  const limitShown = useRef(false)
+  useEffect(() => {
+    const t = setInterval(() => {
+      const u = ui.current
+      const pid = current.get()
+      if (!pid) return
+      const playingNow = u.screen === "game" || u.screen === "guest" || !!playingRef.current
+      if (!playingNow) return
+      const day = new Date().toISOString().slice(0, 10)
+      const k = `playbox:play:${pid}:${day}`
+      const m = Number(localStorage.getItem(k) || 0) + 1
+      try {
+        localStorage.setItem(k, String(m))
+      } catch {}
+      playMin.current = m
+      const lim = settings.get().dailyLimit
+      if (!lim || pinOk.current) return
+      if (m === lim - 5) toast("Faltam 5 minutos do tempo de jogo de hoje", "#ffb84d")
+      if (m >= lim && !limitShown.current) {
+        limitShown.current = true
+        sfx.no()
+        if (playingRef.current) window.pilotboxNative?.showBox?.()
+        if (u.screen === "game") go("home")
+        openMenu("Acabou o tempo de jogo de hoje", `Já jogaste ${m} minutos hoje. Para continuar, um adulto tem de pôr o PIN.`, [{ id: "pin", label: "Pôr o PIN para continuar" }], () =>
+          withPin(true, () => {
+            limitShown.current = false
+            toast("Tempo de jogo desbloqueado para hoje", "#19e3b1")
+          }),
+        )
+      }
+    }, 60_000)
+    return () => clearInterval(t)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- perfil
+  const PF_OPTS = ["Editar nome e avatar", "Troféus", "Amigos", "Capturas", "Conta Pilotbox", "Mudar de utilizador"]
+  function openProfile() {
+    ui.current.pf = { f: 0 }
+    sfx.select()
+    go("profile")
+  }
+  function navProfile(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.up || p.down || p.left || p.right) {
+        u.pf.f = clamp(u.pf.f + (p.down || p.right ? 1 : -1), 0, PF_OPTS.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.a) {
+        const w = me()
+        if (u.pf.f === 0 && w) startNewUser(w.id)
+        if (u.pf.f === 1) openTrophies()
+        if (u.pf.f === 2) openFriends()
+        if (u.pf.f === 3) openCaptures()
+        if (u.pf.f === 4) accountMenu()
+        if (u.pf.f === 5) switchUser()
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+
   // ---- troféus
   useStore(trophyData)
   function trophy(ev: { stat?: string; add?: number; unlock?: string }) {
@@ -2057,6 +2310,7 @@ export default function TvApp() {
     for (const t of fresh) {
       sfx.join()
       toast(`Troféu desbloqueado · ${t.title}`, TIER_COLOR[t.tier], <span className="text-[2.2vh]">{t.icon}</span>)
+      notify({ icon: t.icon, text: `Troféu desbloqueado: ${t.title}`, go: "trophies" })
     }
     if (fresh.length) {
       const p = profiles.get().find((x) => x.id === pid)
@@ -2091,6 +2345,7 @@ export default function TvApp() {
     window.pilotboxNative?.onCaptured?.((c) => {
       sfx.select()
       toast(`Captura guardada${c.game ? ` · ${c.game}` : ""}`, "#19e3b1", <Camera className="size-[2.2vh]" />)
+      notify({ icon: "📸", text: `Captura guardada${c.game ? ` · ${c.game}` : ""}`, go: "captures" })
       if (ui.current.screen === "captures") loadCaptures()
     })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -2764,6 +3019,9 @@ export default function TvApp() {
   }
 
   function changeRow(row: Row, d: number, a: boolean, by: string) {
+    // as opções do controlo parental só mudam com o PIN
+    if ((row.id === "pinSettings" || row.id === "pinStore" || row.id === "dailyLimit") && (d || a) && settings.get().pinHash && !pinOk.current)
+      return withPin(true, () => bump())
     const u = ui.current
     const cur = settings.get()
     const who = me()
@@ -2811,6 +3069,9 @@ export default function TvApp() {
         break
       case "importGames":
         importEpicGames()
+        break
+      case "setPin":
+        setParentPin()
         break
       case "editUser":
         if (who) startNewUser(who.id)
@@ -4002,10 +4263,14 @@ export default function TvApp() {
           {onlineCount > 0 && <span className="absolute -right-[0.4vh] -top-[0.4vh] grid size-[2.4vh] place-items-center rounded-full bg-mint text-[1.4vh] font-black text-black">{onlineCount}</span>}
           {pendingIn > 0 && <span className="absolute -bottom-[0.4vh] -right-[0.4vh] size-[1.6vh] rounded-full bg-[#ff5d5d] ring-[0.3vh] ring-[#07080c]" />}
         </button>
-        <button onClick={openSettings} className={`grid size-[5vh] place-items-center rounded-full ${u.zone === "top" && u.topF === 3 ? "bg-white text-black" : "text-white/70"}`} title="Definições">
+        <button onClick={openNotifs} className={`relative grid size-[5vh] place-items-center rounded-full ${u.zone === "top" && u.topF === 3 ? "bg-white text-black" : "text-white/70"}`} title="Notificações">
+          <Bell className="size-[3vh]" />
+          {notifNew > 0 && <span className="absolute -right-[0.4vh] -top-[0.4vh] grid size-[2.4vh] place-items-center rounded-full bg-[#ff5d5d] text-[1.4vh] font-black text-white">{notifNew}</span>}
+        </button>
+        <button onClick={openSettings} className={`grid size-[5vh] place-items-center rounded-full ${u.zone === "top" && u.topF === 4 ? "bg-white text-black" : "text-white/70"}`} title="Definições">
           <Settings2 className="size-[3vh]" />
         </button>
-        <button onClick={switchUser} className={`rounded-full ${u.zone === "top" && u.topF === 4 ? "ring-[0.4vh] ring-white" : ""}`} title="Mudar de utilizador">
+        <button onClick={openProfile} className={`rounded-full ${u.zone === "top" && u.topF === 5 ? "ring-[0.4vh] ring-white" : ""}`} title="O meu perfil">
           <span className="flex items-center gap-[1vh] rounded-full bg-white/10 py-[0.4vh] pl-[0.4vh] pr-[1.6vh] text-[1.9vh] font-semibold">
             {who && <Avatar i={who.avatar} size={3.6} />}
             {who?.name}
@@ -4807,6 +5072,147 @@ export default function TvApp() {
     ]
   }
 
+  if (u.screen === "chat") {
+    const f = fl.find((x) => x.id === u.chat.with)
+    const list = msgs.filter((m) => m.with === u.chat.with)
+    header = (
+      <span className="flex items-center gap-[1.4vh] text-[2.8vh] font-extrabold">
+        {f && <Avatar i={f.avatar} size={4.4} />} {f?.name ?? "Mensagens"}
+        {f && <span className={`text-[1.7vh] font-semibold ${social.isOnline(f.presence) ? "text-[#19e3b1]" : "text-white/50"}`}>{social.lastSeen(f.presence)}</span>}
+      </span>
+    )
+    content = (
+      <div className="flex h-full flex-col">
+        <div ref={(el) => {
+          if (el) el.scrollTop = el.scrollHeight
+        }} className="flex flex-1 flex-col gap-[1vh] overflow-y-auto px-[1vh] pb-[2vh] [scrollbar-width:none]">
+          {list.length === 0 && <p className="m-auto text-[2vh] text-white/50">Ainda não há mensagens. Diz olá!</p>}
+          {list.map((m) => (
+            <div key={m.id} className={`max-w-[70%] rounded-[2vh] px-[2vh] py-[1.2vh] text-[2.1vh] ${m.mine ? "self-end rounded-br-[0.6vh] bg-mint text-black" : "self-start rounded-bl-[0.6vh] bg-white/10"}`}>
+              {m.text}
+              <span className={`ml-[1.2vh] text-[1.4vh] ${m.mine ? "text-black/50" : "text-white/40"}`}>{new Date(m.at).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}</span>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-[1vh] border-t border-white/10 pt-[2vh]">
+          {CHAT_QUICK.map((q, i) => (
+            <button
+              key={q}
+              onClick={() => {
+                u.chat.f = i
+                navChat([{ a: true } as Press])
+              }}
+              className={`rounded-full px-[2.4vh] py-[1.2vh] text-[1.9vh] font-bold ${u.chat.f === i ? "bg-white text-black" : "bg-white/10"}`}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+    hints = [
+      ["a", "Enviar"],
+      ["d", "Convidar para a minha box"],
+      ["b", "Voltar"],
+    ]
+  }
+
+  if (u.screen === "notifs") {
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <Bell className="size-[3.4vh]" /> Notificações
+      </span>
+    )
+    content = notifs.length ? (
+      <div className="flex h-full flex-col gap-[1vh] overflow-y-auto pb-[4vh] [scrollbar-width:none]">
+        {notifs.map((n, i) => {
+          const on = u.nf.f === i
+          return (
+            <button key={n.id} data-focus={on ? "true" : undefined} onClick={() => notifGo(n)} className={`flex items-center gap-[2vh] rounded-[1.8vh] px-[2.4vh] py-[1.6vh] text-left ${on ? "bg-white text-black" : "bg-white/[.06]"}`}>
+              <span className="text-[3vh]">{n.icon}</span>
+              <span className="flex-1 text-[2vh] font-semibold">{n.text}</span>
+              <span className={`text-[1.5vh] ${on ? "text-black/50" : "text-white/40"}`}>{new Date(n.at).toLocaleString("pt-PT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+            </button>
+          )
+        })}
+      </div>
+    ) : (
+      <div className="grid h-[50vh] place-items-center text-[2.2vh] text-white/55">Não tens notificações.</div>
+    )
+    hints = [
+      ["a", "Abrir"],
+      ["c", "Limpar tudo"],
+      ["b", "Voltar"],
+    ]
+  }
+
+  if (u.screen === "profile" && who) {
+    const td = trophiesOf(who.id)
+    const st = td.stats
+    const got = TROPHIES.filter((t) => td.got[t.id]).sort((a, b) => td.got[b.id] - td.got[a.id])
+    const friendsN = fl.filter((x) => x.s === "ok").length
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <UserPlus className="size-[3.4vh]" /> O meu perfil
+      </span>
+    )
+    const stat = (label: string, v: number | string) => (
+      <div className="rounded-[1.6vh] bg-white/[.06] px-[2vh] py-[1.4vh]">
+        <p className="text-[3.2vh] font-black tabular-nums">{v}</p>
+        <p className="text-[1.6vh] text-white/55">{label}</p>
+      </div>
+    )
+    content = (
+      <div className="grid h-full grid-cols-[auto_1fr] gap-[5vh] pt-[1vh]">
+        <div className="flex w-[34vh] flex-col items-center text-center">
+          <Avatar i={who.avatar} size={18} ring />
+          <p className="mt-[2vh] text-[4vh] font-black">{who.name}</p>
+          <p className="text-[1.9vh] text-mint">{myAcc ? `ID online: ${myAcc.name}` : "Sem ID online"}</p>
+          <p className="mt-[0.6vh] text-[1.6vh] text-white/55">{who.uid ? `Conta Pilotbox · ${who.email}` : "Utilizador só desta box"}</p>
+          <div className="mt-[3vh] flex w-full flex-col gap-[0.8vh]">
+            {PF_OPTS.map((o, i) => (
+              <button
+                key={o}
+                onClick={() => {
+                  u.pf.f = i
+                  navProfile([{ a: true } as Press])
+                }}
+                className={`rounded-[1.4vh] px-[2vh] py-[1.2vh] text-left text-[1.9vh] font-bold ${u.pf.f === i ? "bg-white text-black" : "bg-white/[.06]"}`}
+              >
+                {o}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="min-w-0">
+          <div className="grid grid-cols-4 gap-[1.4vh]">
+            {stat("Partidas", st.games ?? 0)}
+            {stat("Golos", st.goals ?? 0)}
+            {stat("Tanques destruídos", st.booms ?? 0)}
+            {stat("Voltas", st.laps ?? 0)}
+            {stat("Troféus", `${got.length}/${TROPHIES.length}`)}
+            {stat("Amigos", friendsN)}
+            {stat("Capturas", caps.length || "—")}
+            {stat("Jogos no início", lib.length)}
+          </div>
+          <p className="mb-[1.2vh] mt-[3vh] text-[2.2vh] font-bold">Troféus recentes</p>
+          <div className="flex flex-wrap gap-[1.2vh]">
+            {got.length === 0 && <p className="text-[1.9vh] text-white/50">Ainda não tens troféus. Joga os jogos da Pilotbox!</p>}
+            {got.slice(0, 6).map((t) => (
+              <span key={t.id} className="flex items-center gap-[1vh] rounded-full px-[1.8vh] py-[1vh] text-[1.8vh] font-bold" style={{ background: `${TIER_COLOR[t.tier]}22`, color: TIER_COLOR[t.tier] }}>
+                {t.icon} {t.title}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+    hints = [
+      ["a", "Escolher"],
+      ["b", "Voltar"],
+    ]
+  }
+
   if (u.screen === "trophies") {
     const d = who ? trophiesOf(who.id) : { got: {}, stats: {} as Record<string, number> }
     const have = TROPHIES.filter((t) => d.got[t.id]).length
@@ -5075,7 +5481,10 @@ export default function TvApp() {
                       {r.kind === "friend" && dot(onl)}
                     </span>
                     <span className="flex-1">
-                      <span className="block text-[2.2vh] font-extrabold">{f.name}</span>
+                      <span className="block text-[2.2vh] font-extrabold">
+                        {f.name}
+                        {r.kind === "friend" && msgs.some((m) => m.with === f.id && !m.mine && m.at > social.lastRead(f.id)) && <span className="ml-[1vh] rounded-full bg-[#4dabff] px-[1vh] text-[1.4vh] text-white">💬 nova</span>}
+                      </span>
                       <span className={`block text-[1.6vh] ${on ? "text-black/60" : onl && r.kind === "friend" ? "text-[#19e3b1]" : "text-white/50"}`}>
                         {r.kind === "friend" ? social.lastSeen(f.presence) : r.kind === "in" ? "Quer ser teu amigo" : "Pedido enviado · à espera"}
                       </span>

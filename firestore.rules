@@ -57,6 +57,16 @@ service cloud.firestore {
           );
       }
 
+      // mensagens entre amigos: a recebida (escrita pelo amigo) e a cópia da enviada (escrita por mim)
+      match /messages/{id} {
+        allow read, delete: if owns(acc);
+        allow create: if request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 300
+          && (
+            (owns(acc) && request.resource.data.keys().hasOnly(['to', 'name', 'avatar', 'text', 'mine', 'at']) && request.resource.data.mine == true && areFriends(acc, request.resource.data.to))
+            || (request.resource.data.keys().hasOnly(['from', 'name', 'avatar', 'text', 'mine', 'at']) && request.resource.data.mine == false && owns(request.resource.data.from) && areFriends(acc, request.resource.data.from))
+          );
+      }
+
       // convites para jogar (só entre amigos)
       match /invites/{from} {
         allow read, delete: if owns(acc);

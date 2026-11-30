@@ -6,12 +6,14 @@ import { userFor } from "@/lib/account"
 export type Account = { id: string; name: string; avatar: number }
 export type Presence = { state: "online" | "offline"; at: number; game?: string | null; gameTitle?: string | null; box?: string | null; joinable?: boolean }
 export type Friend = { id: string; name: string; avatar: number; s: "out" | "in" | "ok"; at: number; presence?: Presence }
+export type Message = { id: string; with: string; mine: boolean; name: string; avatar: number; text: string; at: number }
 export type Invite = { from: string; name: string; avatar: number; code: string; game: string; gameTitle: string; at: number }
 
 export const socialState = createStore<"off" | "starting" | "ready" | "error">("off")
 export const myAccount = createStore<Account | null>(null)
 export const friends = createStore<Friend[]>([])
 export const invites = createStore<Invite[]>([])
+export const messages = createStore<Message[]>([])
 
 const ONLINE_MS = 2.5 * 60_000
 export const isOnline = (p?: Presence) => !!p && p.state === "online" && Date.now() - p.at < ONLINE_MS
@@ -31,7 +33,8 @@ let profileKey = ""
 let unsubs: (() => void)[] = []
 let presenceTimer = 0 as ReturnType<typeof setInterval> | 0
 let current: Presence = { state: "online", at: 0 }
-const listeners = { request: [] as ((f: Friend) => void)[], invite: [] as ((i: Invite) => void)[], accepted: [] as ((f: Friend) => void)[] }
+const listeners = { request: [] as ((f: Friend) => void)[], invite: [] as ((i: Invite) => void)[], accepted: [] as ((f: Friend) => void)[], message: [] as ((m: Message) => void)[] }
+export const onMessage = (cb: (m: Message) => void) => listeners.message.push(cb)
 export const onFriendRequest = (cb: (f: Friend) => void) => listeners.request.push(cb)
 export const onInvite = (cb: (i: Invite) => void) => listeners.invite.push(cb)
 export const onAccepted = (cb: (f: Friend) => void) => listeners.accepted.push(cb)
@@ -70,6 +73,7 @@ export async function signInAccount(profileId: string, accId: string | null) {
   unsubs = []
   friends.set([])
   invites.set([])
+  messages.set([])
   myAccount.set(null)
   if (presenceTimer) clearInterval(presenceTimer)
   presenceTimer = 0
@@ -131,6 +135,22 @@ export async function signInAccount(profileId: string, accId: string | null) {
       if (!firstInv) for (const i of list) if (!old.has(i.from + i.at)) listeners.invite.forEach((cb) => cb(i))
       firstInv = false
       invites.set(list)
+    }),
+  )
+  // mensagens (as que recebo e as cópias das que envio)
+  let firstMsg = true
+  unsubs.push(
+    f.onSnapshot(f.query(f.collection(db, "accounts", accId, "messages"), f.orderBy("at", "desc"), f.limit(300)), (qs) => {
+      const list: Message[] = qs.docs
+        .map((d) => {
+          const v = d.data({ serverTimestamps: "estimate" })
+          return { id: d.id, with: v.mine ? v.to : v.from, mine: !!v.mine, name: v.name ?? "", avatar: v.avatar ?? 0, text: v.text ?? "", at: v.at?.toMillis?.() ?? Date.now() }
+        })
+        .reverse()
+      const old = new Set(messages.get().map((m) => m.id))
+      if (!firstMsg) for (const m of list) if (!m.mine && !old.has(m.id)) listeners.message.forEach((cb) => cb(m))
+      firstMsg = false
+      messages.set(list)
     }),
   )
   // a cada minuto, refrescar "visto há"
@@ -234,6 +254,41 @@ export async function inviteFriend(other: string, code: string, game: string, ga
     return false
   }
 }
+/** mensagem para um amigo (fica na caixa dele e uma cópia na minha) */
+export async function sendMessage(other: string, text: string): Promise<boolean> {
+  const me = myAccount.get()
+  const t = text.trim().slice(0, 300)
+  if (!me || !fb || !t) return false
+  const { db, f } = fb
+  const b = f.writeBatch(db)
+  const fr = friends.get().find((x) => x.id === other)
+  b.set(f.doc(f.collection(db, "accounts", other, "messages")), { from: me.id, name: me.name, avatar: me.avatar, text: t, mine: false, at: f.serverTimestamp() })
+  b.set(f.doc(f.collection(db, "accounts", me.id, "messages")), { to: other, name: fr?.name ?? "", avatar: fr?.avatar ?? 0, text: t, mine: true, at: f.serverTimestamp() })
+  try {
+    await b.commit()
+    return true
+  } catch {
+    return false
+  }
+}
+// mensagens lidas (por amigo, neste aparelho)
+const READ_KEY = "playbox:read"
+export function lastRead(friend: string): number {
+  try {
+    return JSON.parse(localStorage.getItem(READ_KEY) || "{}")[friend] ?? 0
+  } catch {
+    return 0
+  }
+}
+export function markRead(friend: string) {
+  try {
+    const m = JSON.parse(localStorage.getItem(READ_KEY) || "{}")
+    m[friend] = Date.now()
+    localStorage.setItem(READ_KEY, JSON.stringify(m))
+  } catch {}
+}
+export const unreadFrom = (friend: string) => messages.get().filter((m) => m.with === friend && !m.mine && m.at > lastRead(friend)).length
+
 export async function clearInvite(from: string) {
   const me = myAccount.get()
   if (!me || !fb) return
@@ -271,4 +326,4 @@ if (typeof window !== "undefined") {
 }
 
 // testes automáticos: deixa mexer nas listas sem servidor
-if (typeof location !== "undefined" && location.search.includes("pbtest")) (window as unknown as { __pbSocial: unknown }).__pbSocial = { friends, invites, myAccount, socialState, listeners: () => listeners }
+if (typeof location !== "undefined" && location.search.includes("pbtest")) (window as unknown as { __pbSocial: unknown }).__pbSocial = { friends, invites, messages, myAccount, socialState, listeners: () => listeners }
