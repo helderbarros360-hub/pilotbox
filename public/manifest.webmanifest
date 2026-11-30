@@ -1,0 +1,22 @@
+{
+  "id": "/tv",
+  "name": "Pilotbox",
+  "short_name": "Pilotbox",
+  "description": "A tua consola: instala e este aparelho passa a ser a box.",
+  "start_url": "/tv?app=1",
+  "scope": "/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "background_color": "#0a0b10",
+  "theme_color": "#0a0b10",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Usar como comando", "url": "/c", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

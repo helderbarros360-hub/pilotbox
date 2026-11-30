@@ -1,0 +1,95 @@
+# Compila as apps da Pilotbox nos servidores do GitHub e publica-as em "Releases → latest".
+# Corre sozinho a cada alteração no código (ou à mão em Actions → Apps → Run workflow).
+name: Apps
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "public/**", "android/**", "native/**", "capacitor.config.json", "package.json", ".github/workflows/apps.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    name: Android (telemóvel, tablet, Android TV)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Chave de assinatura (para as atualizações instalarem por cima)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > android/app/pilotbox.jks; fi
+      - name: Compilar APK
+        working-directory: android
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ -f app/pilotbox.jks ]; then
+            ./gradlew assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file=$PWD/app/pilotbox.jks \
+              -Pandroid.injected.signing.store.password="$KS_PASS" \
+              -Pandroid.injected.signing.key.alias=pilotbox \
+              -Pandroid.injected.signing.key.password="$KS_PASS"
+            cp app/build/outputs/apk/release/app-release.apk ../Pilotbox-android.apk
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../Pilotbox-android.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: Pilotbox-android.apk }
+
+  desktop:
+    name: Computador (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, cmd: "dist:win", files: "native/desktop/out/*.exe" }
+          - { os: macos-latest, cmd: "dist:mac", files: "native/desktop/out/*.dmg" }
+          - { os: ubuntu-latest, cmd: "dist:linux", files: "native/desktop/out/*.AppImage" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { working-directory: native/desktop }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund
+      - run: npm run ${{ matrix.cmd }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with: { name: "desktop-${{ matrix.os }}", path: "${{ matrix.files }}" }
+
+  publish:
+    name: Publicar downloads
+    needs: [android, desktop]
+    if: always() && needs.android.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist-apps, merge-multiple: true }
+      - run: ls -la dist-apps
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Pilotbox (última versão)
+          body: |
+            Descarrega a Pilotbox para o teu aparelho:
+            - **Android** (telemóvel, tablet, Android TV): `Pilotbox-android.apk`
+            - **Windows**: `Pilotbox-win-x64.exe`
+            - **Mac**: `.dmg` · **Linux**: `.AppImage`
+          prerelease: false
+          make_latest: true
+          files: dist-apps/*

@@ -1,0 +1,16 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Playbox: a TV e os telemóveis encontram-se aqui (não é preciso conta)
+    match /consoles/{code} {
+      allow get: if true;
+      allow create: if code.matches('^[A-Z0-9]{5}$') && request.resource.data.keys().hasOnly(['at']);
+      match /peers/{pid} {
+        allow read: if true;
+        allow create, update: if pid.matches('^[a-z0-9]{4,12}$')
+          && request.resource.data.keys().hasOnly(['name', 'offer', 'answer', 'at', 'relay', 'pad', 'padAt', 'down', 'downAt']);
+        allow delete: if true;
+      }
+    }
+  }
+}

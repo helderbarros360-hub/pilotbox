@@ -1,0 +1,15 @@
+{
+  "appId": "pt.pilotbox.app",
+  "appName": "Pilotbox",
+  "webDir": "dist",
+  "server": {
+    "url": "https://pilotbox.pages.dev/tv?app=android",
+    "androidScheme": "https",
+    "allowNavigation": ["pilotbox.pages.dev"],
+    "errorPath": "offline.html"
+  },
+  "android": {
+    "backgroundColor": "#0a0b10",
+    "allowMixedContent": false
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Pilotbox</string>
+    <string name="title_activity_main">Pilotbox</string>
+    <string name="package_name">pt.pilotbox.app</string>
+    <string name="custom_url_scheme">pt.pilotbox.app</string>
+</resources>

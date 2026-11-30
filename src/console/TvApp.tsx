@@ -1,0 +1,2812 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import QRCode from "qrcode"
+import { useNavigate } from "react-router-dom"
+import { Bluetooth, Cable, Check, Cloud, Download, Gamepad2, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { BUTTONS, EMPTY_PAD, TvHost, clearKeys, isLocal, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
+import type { Football } from "./football"
+import { TEAM_COLORS, TEAM_NAMES } from "./teams"
+import { sfx } from "./sfx"
+import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
+import { STORE, addToLibrary, download, library, removeFromLibrary, touch, type Item } from "./library"
+import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
+import { WALLPAPERS } from "./wallpapers"
+import { IN_BOX } from "./apps"
+import { useStore } from "@/lib/mini-store"
+import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
+import { FULL_APPS, isNativeApp, onFullAppClosed, openBluetoothSettings, openFullApp, quitApp } from "@/lib/native"
+
+// ============================================================================ tipos
+type Kind = "phone" | "pad" | "keys"
+type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "lobby" | "game" | "end"
+type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard"
+type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
+type Toast = { id: number; text: string; color: string; icon?: ReactNode }
+type Video = { id: string; title: string; channel: string; channelId: string; thumb: string; published: string; live: boolean; duration: string; views?: number }
+type Tile = { kind: "item"; item: Item } | { kind: "store" } | { kind: "library" } | { kind: "apps" }
+
+const COLORS = ["#ff5d5d", "#4dabff", "#5ee08a", "#ffb84d", "#c77dff", "#4de0d6", "#ff7ac6", "#e6e6e6"]
+const SAVER_AFTER = 120_000
+const byId = (id: string) => STORE.find((x) => x.id === id)
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
+
+// teclado no ecrã
+const KB_ROWS = ["1234567890", "qwertyuiop", "asdfghjklç", "zxcvbnm-_."]
+const KB_SPECIAL = ["Aa", "Espaço", "Apagar", "Concluir"]
+
+// YouTube
+const YT_TABS = [
+  { label: "Pesquisar", kind: "search" },
+  { label: "Em alta", kind: "trending", cat: "" },
+  { label: "Música", kind: "trending", cat: "music" },
+  { label: "Jogos", kind: "trending", cat: "gaming" },
+  { label: "Desporto", kind: "trending", cat: "sports" },
+  { label: "Entretenimento", kind: "trending", cat: "entertainment" },
+  { label: "Comédia", kind: "trending", cat: "comedy" },
+] as const
+const fmtViews = (n?: number) => (n === undefined ? "" : n >= 1e9 ? `${(n / 1e9).toFixed(1)} mil M` : n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(".0", "")} M` : n >= 1e3 ? `${Math.round(n / 1e3)} mil` : String(n))
+function ago(iso: string) {
+  const d = (Date.now() - new Date(iso).getTime()) / 1000
+  if (!iso || isNaN(d)) return ""
+  if (d < 3600) return `há ${Math.max(1, Math.round(d / 60))} min`
+  if (d < 86400) return `há ${Math.round(d / 3600)} h`
+  if (d < 86400 * 30) return `há ${Math.round(d / 86400)} dias`
+  if (d < 86400 * 365) return `há ${Math.round(d / 86400 / 30)} meses`
+  return `há ${Math.round(d / 86400 / 365)} anos`
+}
+
+// loja
+const STORE_CATS = ["Destaques", "Jogos", "Na nuvem", "Multimédia"] as const
+const storeList = (cat: number) =>
+  cat === 0 ? [...STORE].sort((a, b) => Number(b.ready) - Number(a.ready)) : cat === 1 ? STORE.filter((x) => x.kind === "game") : cat === 2 ? STORE.filter((x) => x.kind === "cloud" || (x.kind === "app" && !x.media)) : STORE.filter((x) => x.media)
+
+// definições
+type Row =
+  | { id: keyof ConsoleSettings; label: string; kind: "range"; min: number; max: number; step: number; unit: string }
+  | { id: keyof ConsoleSettings; label: string; kind: "bool" }
+  | { id: "wallpaper"; label: string; kind: "choice" }
+  | { id: "kick"; label: string; kind: "cycle" }
+  | { id: string; label: string; kind: "action"; hint?: string }
+  | { id: string; label: string; kind: "info"; hint: string }
+const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
+  {
+    name: "Utilizadores",
+    icon: <Users />,
+    rows: [
+      { id: "editUser", label: "Mudar nome e avatar", kind: "action" },
+      { id: "switchUser", label: "Mudar de utilizador", kind: "action" },
+      { id: "newUser", label: "Adicionar utilizador", kind: "action" },
+      { id: "deleteUser", label: "Eliminar este utilizador", kind: "action" },
+    ],
+  },
+  {
+    name: "Tema e fundo",
+    icon: <LayoutGrid />,
+    rows: [
+      { id: "wallpaper", label: "Imagem de fundo", kind: "choice" },
+      { id: "pickImage", label: "Escolher uma imagem deste aparelho", kind: "action", hint: "Abre os ficheiros (usa o rato ou o toque)" },
+      { id: "phoneImage", label: "Enviar uma imagem do telemóvel", kind: "info", hint: "No comando do telemóvel, toca em ⚙ → Imagem de fundo" },
+      { id: "scale", label: "Tamanho da interface", kind: "range", min: 85, max: 125, step: 5, unit: "%" },
+    ],
+  },
+  {
+    name: "Comandos",
+    icon: <Gamepad2 />,
+    rows: [
+      { id: "pair", label: "Emparelhar um comando", kind: "action", hint: "Telemóvel, PS4, PS5 ou Xbox" },
+      { id: "bluetooth", label: "Abrir as definições de Bluetooth", kind: "action", hint: "Para emparelhar um comando sem fios pela primeira vez" },
+      { id: "kick", label: "Desligar comando", kind: "cycle" },
+      { id: "vibrate", label: "Vibração nos telemóveis", kind: "bool" },
+      { id: "deadzone", label: "Zona morta dos analógicos", kind: "range", min: 5, max: 35, step: 5, unit: "%" },
+    ],
+  },
+  {
+    name: "Som",
+    icon: <span className="text-[2.6vh]">🔊</span>,
+    rows: [
+      { id: "volume", label: "Volume", kind: "range", min: 0, max: 100, step: 10, unit: "%" },
+      { id: "sfx", label: "Sons do menu", kind: "bool" },
+    ],
+  },
+  {
+    name: "Jogos",
+    icon: <span className="text-[2.6vh]">⚽</span>,
+    rows: [{ id: "minutes", label: "Duração do futebol", kind: "range", min: 1, max: 10, step: 1, unit: " min" }],
+  },
+  {
+    name: "Sistema",
+    icon: <Settings2 />,
+    rows: [
+      { id: "install", label: "Instalar a Pilotbox neste aparelho", kind: "action", hint: "Fica com ícone e abre em ecrã inteiro, como uma consola" },
+      { id: "saver", label: "Protetor de ecrã", kind: "bool" },
+      { id: "fullscreen", label: "Ecrã inteiro", kind: "action" },
+      { id: "reset", label: "Repor definições", kind: "action" },
+      { id: "off", label: "Desligar a Pilotbox", kind: "action" },
+    ],
+  },
+]
+
+const QUICK = [
+  { id: "home", label: "Início", icon: <LayoutGrid /> },
+  { id: "library", label: "Biblioteca", icon: <Library /> },
+  { id: "store", label: "Loja", icon: <ShoppingBag /> },
+  { id: "pair", label: "Comandos", icon: <Gamepad2 /> },
+  { id: "users", label: "Utilizador", icon: <Users /> },
+  { id: "settings", label: "Definições", icon: <Settings2 /> },
+  { id: "off", label: "Desligar", icon: <Power /> },
+] as const
+const PAUSE = ["Continuar", "Recomeçar", "Emparelhar comandos", "Sair do jogo"]
+
+function actionLabel(it: Item, have: boolean, dl: boolean) {
+  if (dl) return "A descarregar…"
+  if (!it.ready) return "Brevemente"
+  if (it.kind === "game") return have ? "Jogar" : "Descarregar"
+  return have ? "Abrir" : "Obter"
+}
+
+// ============================================================================ peças de interface
+const GLYPH: Record<string, [string, string]> = { a: ["✕", "#8fb4ff"], b: ["○", "#ff7a7a"], c: ["□", "#ff9be0"], d: ["△", "#5ee8b0"], start: ["☰", "#fff"], home: ["⌂", "#fff"] }
+function G({ k }: { k: keyof typeof GLYPH }) {
+  const [s, c] = GLYPH[k]
+  return (
+    <span className="mx-[0.3vh] inline-grid size-[2.6vh] place-items-center rounded-full bg-white/10 align-middle text-[1.6vh] font-black" style={{ color: c }}>
+      {s}
+    </span>
+  )
+}
+function Hints({ items }: { items: [keyof typeof GLYPH, string][] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-[2.4vh] text-[1.8vh] text-white/70">
+      {items.map(([k, t]) => (
+        <span key={k + t}>
+          <G k={k} /> {t}
+        </span>
+      ))}
+    </div>
+  )
+}
+function Avatar({ i, size = 6, ring = false }: { i: number; size?: number; ring?: boolean }) {
+  const a = AVATARS[i % AVATARS.length]
+  return (
+    <span className={`grid shrink-0 place-items-center rounded-full ${ring ? "ring-[0.5vh] ring-white" : ""}`} style={{ width: `${size}vh`, height: `${size}vh`, background: a.bg, fontSize: `${size * 0.55}vh` }}>
+      {a.e}
+    </span>
+  )
+}
+function ItemArt({ it, big = false }: { it: Item; big?: boolean }) {
+  return (
+    <span className="absolute inset-0 overflow-hidden" style={{ background: it.bg }}>
+      <span className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(255,255,255,.25),transparent_55%)]" />
+      <span className={`absolute ${big ? "right-[6%] top-1/2 -translate-y-1/2 text-[40vh] opacity-90" : "inset-0 grid place-items-center text-[6.5vh]"} drop-shadow-2xl`}>{it.icon}</span>
+    </span>
+  )
+}
+function SpecialArt({ t }: { t: Exclude<Tile["kind"], "item"> }) {
+  const map = {
+    store: { bg: "linear-gradient(135deg,#19e3b1,#0c6d8f)", icon: <ShoppingBag className="size-[45%]" /> },
+    library: { bg: "linear-gradient(135deg,#3a3f55,#1a1c26)", icon: <Library className="size-[45%]" /> },
+    apps: { bg: "linear-gradient(135deg,#3a3f55,#1a1c26)", icon: <LayoutGrid className="size-[45%]" /> },
+  }[t]
+  return (
+    <span className="absolute inset-0 grid place-items-center text-white" style={{ background: map.bg }}>
+      {map.icon}
+    </span>
+  )
+}
+
+// ============================================================================ consola
+export default function TvApp() {
+  const host = useMemo(() => new TvHost(), [])
+  const nav = useNavigate()
+  const cfg = useStore(settings)
+  const lib = useStore(library)
+  const users = useStore(profiles)
+  const meId = useStore(current)
+  const customs = useStore(customWallpaper)
+  const [players, setPlayers] = useState<Player[]>([])
+  const [qr, setQr] = useState("")
+  const [net, setNet] = useState<"starting" | "ready" | "error">("starting")
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const [dl, setDl] = useState<{ id: string; p: number } | null>(null)
+  const [, setTick] = useState(0)
+  const bump = () => setTick((x) => (x + 1) % 1e9)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const ytPaused = useRef(false)
+
+  const ui = useRef({
+    screen: "boot" as Screen,
+    overlay: null as Overlay,
+    back: "home" as Screen, // para onde voltar ao fechar a loja/biblioteca/definições
+    // utilizadores
+    userF: 0,
+    nu: { editId: null as string | null, avatar: 0, name: "", zone: 0 as 0 | 1, key: 11, caps: false },
+    // início
+    tab: 0,
+    zone: "row" as "top" | "row" | "hero",
+    topF: 0,
+    rowF: [1, 0],
+    heroF: 0,
+    // loja
+    st: { cat: 0, zone: "grid" as "cats" | "grid" | "detail", f: 0, detail: null as string | null },
+    libF: 0,
+    // app aberta dentro da box (YouTube, Spotify, Twitch)
+    ap: { id: "", f: 0, playing: -1, full: false },
+    // YouTube
+    yt: { tab: 1, zone: "grid" as "tabs" | "grid" | "player", f: 0, items: [] as Video[], next: "", loading: false, error: "", query: "", title: "", playing: null as Video | null, full: false, time: 0, paused: false },
+    // teclado no ecrã (pesquisas)
+    kb: { text: "", key: 11, caps: false },
+    // definições
+    se: { sec: 0, zone: "secs" as "secs" | "rows", row: 0, kick: 0 },
+    // sobreposições
+    quickF: 0,
+    itemMenu: { id: "", f: 0 },
+    confirmF: 1,
+    pauseF: 0,
+    saver: false,
+    lastInput: Date.now(),
+    busy: false,
+  })
+  const remotes = useRef(new Map<string, Remote>())
+  const pads = useRef(new Map<string, Pad>())
+  const prev = useRef(new Map<string, Pad>())
+  const latch = useRef(new Map<string, Set<Btn>>())
+  const holds = useRef(new Map<string, { x: number; y: number; next: number }>())
+  const imgParts = useRef(new Map<string, string[]>())
+  const playersRef = useRef<Player[]>([])
+  playersRef.current = players
+  const game = useRef<Football | null>(null)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const frame = useRef<HTMLIFrameElement>(null)
+
+  const joinUrl = `${location.origin}/c/${host.code}${isLocal() ? "?local=1" : ""}`
+  const me = (): Profile | null => profiles.get().find((p) => p.id === current.get()) ?? null
+
+  const go = (s: Screen) => {
+    const u = ui.current
+    u.screen = s
+    u.overlay = null
+    u.saver = false
+    bump()
+  }
+  const open = (o: Overlay) => {
+    ui.current.overlay = o
+    bump()
+  }
+  const toast = (text: string, color = "#ffffff", icon?: ReactNode) => {
+    const id = Date.now() + Math.random()
+    setToasts((t) => [...t.slice(-3), { id, text, color, icon }])
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3400)
+  }
+
+  // ---------------------------------------------------------------- arranque
+  useEffect(() => {
+    document.title = "Pilotbox"
+    sfx.boot()
+    const bootT = setTimeout(() => {
+      const list = profiles.get()
+      const last = lastUser()
+      ui.current.userF = Math.max(0, list.findIndex((p) => p.id === last))
+      go("users")
+    }, 2300)
+    QRCode.toDataURL(joinUrl, { margin: 1, width: 420, color: { dark: "#0a0b10", light: "#ffffff" } }).then(setQr)
+    host.onJoin = (r) => {
+      remotes.current.set(r.id, r)
+      addPlayer(r.id, r.name, "phone", "Telemóvel")
+    }
+    host.onLeave = (id) => {
+      remotes.current.delete(id)
+      pads.current.delete(id)
+      const p = playersRef.current.find((x) => x.id === id)
+      if (p) toast(`${p.name} desligou-se`, p.color, <Smartphone className="size-[2.2vh]" />)
+      setPlayers((l) => l.filter((x) => x.id !== id))
+    }
+    host.onMsg = (id, m) => {
+      if (m.t === "pad") {
+        const old = pads.current.get(id)
+        if (old) {
+          const l = latch.current.get(id) ?? new Set<Btn>()
+          for (const k of BUTTONS) if (m.p[k] && !old[k]) l.add(k)
+          latch.current.set(id, l)
+        }
+        pads.current.set(id, m.p)
+      } else if (m.t === "hello") setPlayers((l) => l.map((p) => (p.id === id ? { ...p, name: m.name.slice(0, 14) } : p)))
+      else if (m.t === "ping") remotes.current.get(id)?.send({ t: "pong", at: m.at })
+      else if (m.t === "lat") setPlayers((l) => l.map((p) => (p.id === id ? { ...p, ms: m.ms } : p)))
+      else if (m.t === "img") gotImagePart(id, m)
+      else if (m.t === "text" && ui.current.overlay === "keyboard") {
+        ui.current.kb.text = m.v.slice(0, 60)
+        if (m.done) kbDone()
+        else bump()
+      }
+    }
+    host
+      .start()
+      .then(() => setNet("ready"))
+      .catch(() => setNet("error"))
+
+    // Android: o botão "voltar" do comando da TV funciona como ○
+    let backSub: { remove: () => void } | null = null
+    if (isNativeApp())
+      import("@capacitor/app").then(({ App }) =>
+        App.addListener("backButton", () => {
+          window.dispatchEvent(new KeyboardEvent("keydown", { code: "Backspace", key: "Backspace" }))
+          setTimeout(() => window.dispatchEvent(new KeyboardEvent("keyup", { code: "Backspace", key: "Backspace" })), 60)
+        }).then((h) => (backSub = h)),
+      )
+    const onDisc = (e: GamepadEvent) => {
+      const id = `gp${e.gamepad.index}`
+      const p = playersRef.current.find((x) => x.id === id)
+      if (!p) return
+      pads.current.delete(id)
+      setPlayers((l) => l.filter((x) => x.id !== id))
+      toast(`${p.label} desligado`, p.color, <Gamepad2 className="size-[2.2vh]" />)
+    }
+    window.addEventListener("gamepaddisconnected", onDisc)
+    return () => {
+      clearTimeout(bootT)
+      host.stop()
+      window.removeEventListener("gamepaddisconnected", onDisc)
+      backSub?.remove()
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  function gotImagePart(from: string, m: { id: string; i: number; n: number; data: string }) {
+    const parts = imgParts.current.get(m.id) ?? new Array<string>(m.n).fill("")
+    parts[m.i] = m.data
+    imgParts.current.set(m.id, parts)
+    if (parts.some((x) => !x)) return
+    imgParts.current.delete(m.id)
+    const who = me()
+    const r = remotes.current.get(from)
+    if (!who) {
+      r?.send({ t: "imgfail", why: "Entra primeiro num utilizador na TV." })
+      return
+    }
+    if (setCustom(who.id, parts.join(""))) {
+      r?.send({ t: "imgok" })
+      sfx.join()
+      toast("Imagem de fundo atualizada", "#19e3b1")
+    } else r?.send({ t: "imgfail", why: "Não há espaço na TV para esta imagem." })
+  }
+
+  function addPlayer(id: string, name: string, kind: Kind, label: string) {
+    setPlayers((l) => {
+      if (l.some((p) => p.id === id)) return l
+      if (l.length >= 8) {
+        remotes.current.get(id)?.send({ t: "full" })
+        return l
+      }
+      const used = new Set(l.map((p) => p.slot))
+      let slot = 0
+      while (used.has(slot)) slot++
+      const t0 = l.filter((p) => p.team === 0).length
+      const t1 = l.filter((p) => p.team === 1).length
+      // o primeiro comando ligado à TV fica com o nome do utilizador
+      const who = me()
+      const nm = kind !== "phone" && who && !l.some((p) => p.kind !== "phone") ? who.name : name
+      const p: Player = { id, name: nm.slice(0, 14) || `Jogador ${slot + 1}`, slot, color: COLORS[slot], team: t0 <= t1 ? 0 : 1, kind, label }
+      sfx.join()
+      const icon = kind === "phone" ? <Smartphone className="size-[2.2vh]" /> : kind === "pad" ? <Gamepad2 className="size-[2.2vh]" /> : <Keyboard className="size-[2.2vh]" />
+      setTimeout(() => toast(`${kind === "phone" ? p.name : label} ligado · Jogador ${slot + 1}`, p.color, icon), 0)
+      return [...l, p]
+    })
+  }
+
+  function removePlayer(id: string) {
+    remotes.current.get(id)?.send({ t: "kicked" })
+    remotes.current.delete(id)
+    pads.current.delete(id)
+    setPlayers((l) => l.filter((p) => p.id !== id))
+  }
+
+  useEffect(() => {
+    for (const p of players) remotes.current.get(p.id)?.send({ t: "welcome", slot: p.slot, color: p.color, team: p.team, name: p.name })
+  }, [players])
+  const sc = ui.current.screen
+  useEffect(() => {
+    const mode = sc === "game" ? "game" : sc === "end" ? "end" : "menu"
+    for (const r of remotes.current.values()) {
+      r.send({ t: "screen", mode, title: sc === "game" ? "Futebol" : undefined })
+      r.send({ t: "cfg", vibrate: cfg.vibrate, deadzone: cfg.deadzone / 100 })
+    }
+  }, [sc, players.length, cfg.vibrate, cfg.deadzone])
+
+  // quando se fecha uma app completa (app instalada), volta-se ao início
+  useEffect(
+    () =>
+      onFullAppClosed(() => {
+        ui.current.lastInput = Date.now()
+        clearKeys()
+        bump()
+      }),
+    [],
+  )
+
+  // o leitor do YouTube diz em que segundo vai (para andar ±10 s com o comando)
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (!/youtube/.test(e.origin) || typeof e.data !== "string") return
+      try {
+        const d = JSON.parse(e.data)
+        if (d.event === "infoDelivery" && typeof d.info?.currentTime === "number") ui.current.yt.time = d.info.currentTime
+        if (d.event === "onReady" || d.event === "initialDelivery") frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "listening" }), "*")
+      } catch {}
+    }
+    window.addEventListener("message", onMsg)
+    return () => window.removeEventListener("message", onMsg)
+  }, [])
+
+  // teclado físico ao escrever o nome
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (ui.current.overlay === "keyboard") {
+        const kb = ui.current.kb
+        if (e.key === "Backspace") kb.text = kb.text.slice(0, -1)
+        else if (e.key === "Enter") return kbDone()
+        else if (e.key === "Escape") return kbCancel()
+        else if (e.key.length === 1 && kb.text.length < 60) kb.text += e.key
+        else return
+        e.preventDefault()
+        sfx.tick()
+        syncTyping()
+        bump()
+        return
+      }
+      if (ui.current.screen !== "newuser") return
+      const nu = ui.current.nu
+      if (e.key === "Backspace") nu.name = nu.name.slice(0, -1)
+      else if (e.key === "Enter") return finishUser()
+      else if (e.key === "Escape") return cancelUser()
+      else if (e.key.length === 1 && nu.name.length < 16) nu.name += e.key
+      else return
+      e.preventDefault()
+      nu.zone = 1
+      sfx.tick()
+      bump()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------------------------------------------------------------- ciclo principal
+  useEffect(() => {
+    let raf = 0
+    let last = performance.now()
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000)
+      last = now
+      const typing = ui.current.screen === "newuser" || ui.current.overlay === "keyboard"
+      if (typing) clearKeys() // as letras escritas não contam como botões
+      const locals: LocalPad[] = [...readGamepads(), ...(typing ? [] : readKeyboard())]
+      for (const { id, pad, label } of locals) {
+        pads.current.set(id, pad)
+        if (padActive(pad) && !playersRef.current.some((p) => p.id === id)) {
+          // o botão que ligou o comando também conta como carregar
+          latch.current.set(id, new Set(BUTTONS.filter((k) => pad[k])))
+          const isPadId = id.startsWith("gp") || id.startsWith("na")
+          addPlayer(id, isPadId ? label : id === "kb1" ? "Teclado 1" : "Teclado 2", isPadId ? "pad" : "keys", label)
+        }
+      }
+      const u = ui.current
+      const presses = edges(now)
+      const any = presses.some((p) => p.left || p.right || p.up || p.down || BUTTONS.some((k) => p[k]))
+      if (any) u.lastInput = Date.now()
+
+      if (u.saver) {
+        if (any) {
+          u.saver = false
+          bump()
+        }
+      } else if (u.screen === "game") {
+        if (u.overlay === "pause") navPause(presses)
+        else if (u.overlay === "pair") navPair(presses)
+        else if (presses.some((p) => p.start || p.home)) {
+          u.overlay = "pause"
+          u.pauseF = 0
+          sfx.select()
+          bump()
+        } else runGame(dt)
+        drawGame(now)
+      } else {
+        // botão Pilotbox: centro de controlo, em qualquer menu
+        const homeBtn = presses.find((p) => p.home)
+        if (homeBtn && u.screen !== "boot" && u.screen !== "newuser" && me()) {
+          if (u.overlay === "quick") u.overlay = null
+          else {
+            u.overlay = "quick"
+            u.quickF = 0
+          }
+          sfx.select()
+          bump()
+        } else if (u.overlay === "keyboard") navKeyboard(presses)
+        else if (u.overlay === "quick") navQuick(presses)
+        else if (u.overlay === "pair") navPair(presses)
+        else if (u.overlay === "item") navItemMenu(presses)
+        else if (u.overlay === "confirm") navConfirm(presses)
+        else if (u.screen === "users") navUsers(presses)
+        else if (u.screen === "newuser") navNewUser(presses)
+        else if (u.screen === "home") navHome(presses)
+        else if (u.screen === "store") navStore(presses)
+        else if (u.screen === "library") navLibrary(presses)
+        else if (u.screen === "settings") navSettings(presses)
+        else if (u.screen === "app") navApp(presses)
+        else if (u.screen === "youtube") navYouTube(presses)
+        else if (u.screen === "lobby") navLobby(presses)
+        else if (u.screen === "end") navEnd(presses)
+        if (settings.get().saver && u.screen !== "boot" && Date.now() - u.lastInput > SAVER_AFTER && !u.saver) {
+          u.saver = true
+          bump()
+        }
+      }
+      raf = requestAnimationFrame(loop)
+    }
+    raf = requestAnimationFrame(loop)
+    const clock = setInterval(bump, 30_000)
+    return () => {
+      cancelAnimationFrame(raf)
+      clearInterval(clock)
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dz = (p: Pad): Pad => {
+    const d = settings.get().deadzone / 100
+    const f = (v: number) => (Math.abs(v) < d ? 0 : Math.sign(v) * ((Math.abs(v) - d) / (1 - d)))
+    return { ...p, x: f(p.x), y: f(p.y), rx: f(p.rx), ry: f(p.ry) }
+  }
+
+  /** transforma o estado dos comandos em "carregou agora" (com repetição ao manter carregado) */
+  function edges(now: number): Press[] {
+    const out: Press[] = []
+    const inPlay = ui.current.screen === "game" && !ui.current.overlay
+    const typing = ui.current.screen === "newuser" || ui.current.overlay === "keyboard"
+    for (const p of playersRef.current) {
+      const cur = pads.current.get(p.id) ?? EMPTY_PAD
+      const old = prev.current.get(p.id) ?? EMPTY_PAD
+      prev.current.set(p.id, cur)
+      if (typing && p.kind === "keys") continue
+      const l = latch.current.get(p.id)
+      const press = { id: p.id, left: false, right: false, up: false, down: false } as Press
+      for (const k of BUTTONS) {
+        // durante o jogo, ✕ e □ ficam guardados para o chuto
+        const keep = inPlay && (k === "a" || k === "c")
+        press[k] = (cur[k] && !old[k]) || (!keep && !!l?.has(k))
+        if (!keep) l?.delete(k)
+      }
+      const dir = (v: number) => (v > 0.6 ? 1 : v < -0.6 ? -1 : 0)
+      const cx = dir(cur.x)
+      const cy = dir(cur.y)
+      const h = holds.current.get(p.id) ?? { x: 0, y: 0, next: 0 }
+      let fx = 0
+      let fy = 0
+      if (cx !== h.x || cy !== h.y) {
+        if (cx !== h.x) fx = cx
+        if (cy !== h.y) fy = cy
+        h.x = cx
+        h.y = cy
+        h.next = now + 380
+      } else if ((cx || cy) && now >= h.next) {
+        fx = cx
+        fy = cy
+        h.next = now + 110
+      }
+      holds.current.set(p.id, h)
+      press.left = fx < 0
+      press.right = fx > 0
+      press.up = fy < 0
+      press.down = fy > 0
+      out.push(press)
+    }
+    return out
+  }
+
+  // ================================================================ utilizadores
+  function navUsers(ps: Press[]) {
+    const u = ui.current
+    const n = profiles.get().length + 1
+    for (const p of ps) {
+      if (p.left || p.right) {
+        u.userF = clamp(u.userF + (p.right ? 1 : -1), 0, n - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.a) pickUser(u.userF)
+      if (p.c) open("pair")
+      if (p.b && me()) {
+        sfx.back()
+        go(u.back === "users" ? "home" : "home")
+      }
+    }
+  }
+  function pickUser(i: number) {
+    const list = profiles.get()
+    if (i >= list.length) return startNewUser(null)
+    const p = list[i]
+    signIn(p.id)
+    sfx.select()
+    // o primeiro comando da TV passa a ter o nome deste utilizador
+    setPlayers((l) => {
+      const first = l.find((x) => x.kind !== "phone")
+      return first ? l.map((x) => (x.id === first.id ? { ...x, name: p.name } : x)) : l
+    })
+    toast(`Olá, ${p.name}!`, AVATARS[p.avatar % AVATARS.length].bg, <Avatar i={p.avatar} size={2.6} />)
+    const u = ui.current
+    u.zone = "row"
+    u.tab = 0
+    u.rowF = [lib.length > 0 ? 1 : 0, 0]
+    go("home")
+  }
+
+  function startNewUser(editId: string | null) {
+    const u = ui.current
+    const ed = editId ? profiles.get().find((p) => p.id === editId) : null
+    u.nu = { editId, avatar: ed ? ed.avatar : profiles.get().length % AVATARS.length, name: ed ? ed.name : "", zone: ed ? 1 : 0, key: 11, caps: false }
+    sfx.select()
+    go("newuser")
+  }
+  function finishUser() {
+    clearKeys()
+    const u = ui.current
+    const nu = u.nu
+    const name = nu.name.trim() || `Jogador ${profiles.get().length + 1}`
+    sfx.select()
+    if (nu.editId) {
+      updateProfile(nu.editId, { name, avatar: nu.avatar })
+      toast("Utilizador atualizado", "#19e3b1")
+      go("settings")
+    } else {
+      const p = createProfile(name, nu.avatar)
+      pickUser(profiles.get().findIndex((x) => x.id === p.id))
+    }
+  }
+  function cancelUser() {
+    clearKeys()
+    sfx.back()
+    go(ui.current.nu.editId ? "settings" : "users")
+  }
+  function typeKey(k: number) {
+    const nu = ui.current.nu
+    if (k >= 40) {
+      const s = k - 40
+      if (s === 0) nu.caps = !nu.caps
+      if (s === 1 && nu.name.length < 16 && nu.name.length > 0) nu.name += " "
+      if (s === 2) nu.name = nu.name.slice(0, -1)
+      if (s === 3) return finishUser()
+    } else if (nu.name.length < 16) {
+      const ch = KB_ROWS[Math.floor(k / 10)][k % 10]
+      nu.name += nu.caps || nu.name === "" || nu.name.endsWith(" ") ? ch.toUpperCase() : ch
+    }
+    sfx.tick()
+    bump()
+  }
+  function navNewUser(ps: Press[]) {
+    const nu = ui.current.nu
+    for (const p of ps) {
+      if (p.start) return finishUser()
+      if (nu.zone === 0) {
+        if (p.left || p.right) {
+          nu.avatar = (nu.avatar + (p.right ? 1 : AVATARS.length - 1)) % AVATARS.length
+          sfx.tick()
+          bump()
+        }
+        if (p.down || p.a) {
+          nu.zone = 1
+          sfx.tick()
+          bump()
+        }
+        if (p.b) return cancelUser()
+        continue
+      }
+      const row = Math.floor(nu.key / 10)
+      const col = nu.key % 10
+      if (p.left || p.right) {
+        const d = p.right ? 1 : -1
+        nu.key = row === 4 ? 40 + ((nu.key - 40 + d + 4) % 4) : row * 10 + ((col + d + 10) % 10)
+        sfx.tick()
+        bump()
+      }
+      if (p.up) {
+        if (row === 0) nu.zone = 0
+        else if (row === 4) nu.key = 30 + Math.min(9, (nu.key - 40) * 3)
+        else nu.key -= 10
+        sfx.tick()
+        bump()
+      }
+      if (p.down) {
+        if (row === 3) nu.key = 40 + Math.min(3, Math.floor(col / 2.5))
+        else if (row < 3) nu.key += 10
+        sfx.tick()
+        bump()
+      }
+      if (p.a) typeKey(nu.key)
+      if (p.c) typeKey(42)
+      if (p.d) typeKey(41)
+      if (p.b) {
+        if (nu.name) typeKey(42)
+        else return cancelUser()
+      }
+    }
+  }
+
+  // ================================================================ início
+  const homeTiles = (tab = ui.current.tab): Tile[] => {
+    const items = library
+      .get()
+      .map(byId)
+      .filter((x): x is Item => !!x)
+    if (tab === 0) return [{ kind: "store" }, ...items.filter((x) => !x.media).map((item) => ({ kind: "item" as const, item })), { kind: "library" }]
+    return [...items.filter((x) => x.media).map((item) => ({ kind: "item" as const, item })), { kind: "apps" }]
+  }
+  const TOP = ["Jogos", "Multimédia", "Definições", "Utilizador"]
+
+  function navHome(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      const tiles = homeTiles()
+      const f = clamp(u.rowF[u.tab], 0, tiles.length - 1)
+      if (p.c) {
+        open("pair")
+        continue
+      }
+      if (u.zone === "top") {
+        if (p.left || p.right) {
+          u.topF = clamp(u.topF + (p.right ? 1 : -1), 0, TOP.length - 1)
+          if (u.topF < 2) u.tab = u.topF
+          sfx.tick()
+          bump()
+        }
+        if (p.down || (p.a && u.topF < 2)) {
+          u.zone = "row"
+          sfx.tick()
+          bump()
+        } else if (p.a) {
+          sfx.select()
+          if (u.topF === 2) openSettings()
+          if (u.topF === 3) switchUser()
+        }
+        continue
+      }
+      if (u.zone === "row") {
+        if (p.left || p.right) {
+          u.rowF[u.tab] = clamp(f + (p.right ? 1 : -1), 0, tiles.length - 1)
+          u.heroF = 0
+          sfx.tick()
+          bump()
+        }
+        if (p.up || p.b) {
+          u.zone = "top"
+          u.topF = u.tab
+          sfx.tick()
+          bump()
+        }
+        if (p.down) {
+          u.zone = "hero"
+          u.heroF = 0
+          sfx.tick()
+          bump()
+        }
+        if (p.a) activateTile(tiles[f])
+        if (p.start) openItemMenu(tiles[f])
+        continue
+      }
+      // zona dos botões
+      const t = tiles[f]
+      const nBtn = t?.kind === "item" ? 2 : 1
+      if (p.left || p.right) {
+        u.heroF = clamp(u.heroF + (p.right ? 1 : -1), 0, nBtn - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.up || p.b) {
+        u.zone = "row"
+        sfx.tick()
+        bump()
+      }
+      if (p.a) {
+        if (u.heroF === 0) activateTile(t)
+        else openItemMenu(t)
+      }
+      if (p.start) openItemMenu(t)
+    }
+  }
+
+  function activateTile(t: Tile | undefined) {
+    if (!t) return
+    if (t.kind === "store") return openStore(0)
+    if (t.kind === "apps") return openStore(3)
+    if (t.kind === "library") {
+      ui.current.libF = 0
+      ui.current.back = "home"
+      sfx.select()
+      return go("library")
+    }
+    activate(t.item)
+  }
+  function openItemMenu(t: Tile | undefined) {
+    if (!t || t.kind !== "item") return
+    ui.current.itemMenu = { id: t.item.id, f: 0 }
+    sfx.select()
+    open("item")
+  }
+  function openStore(cat: number) {
+    const u = ui.current
+    u.st = { cat, zone: "grid", f: 0, detail: null }
+    sfx.select()
+    go("store")
+  }
+  function openSettings() {
+    ui.current.se = { sec: 0, zone: "secs", row: 0, kick: 0 }
+    go("settings")
+  }
+  function switchUser() {
+    const u = ui.current
+    u.userF = Math.max(0, profiles.get().findIndex((p) => p.id === current.get()))
+    sfx.select()
+    go("users")
+  }
+
+  function activate(it: Item) {
+    const have = library.get().includes(it.id)
+    if (!it.ready) return sfx.no()
+    if (it.kind === "game") {
+      if (have) {
+        touch(it.id)
+        sfx.select()
+        go("lobby")
+      } else startDownload(it)
+      return
+    }
+    if (!have) {
+      addToLibrary(it.id)
+      sfx.join()
+      toast(`${it.title} adicionado ao início`, "#19e3b1", <Check className="size-[2.2vh]" />)
+      return
+    }
+    touch(it.id)
+    // na app instalada, abre a app completa (YouTube TV, Spotify, Twitch)
+    if (isNativeApp() && FULL_APPS[it.id]) {
+      sfx.select()
+      toast(`A abrir ${it.title}… para voltar, carrega no botão do meio ou em ○`, "#19e3b1")
+      openFullApp(it.id).then((ok) => {
+        if (ok) return
+        if (it.id === "youtube") openYouTube()
+        else if (IN_BOX[it.id]) openApp(it.id)
+      })
+      return
+    }
+    if (it.id === "youtube") return openYouTube()
+    if (IN_BOX[it.id]) return openApp(it.id)
+    openUrl(it)
+  }
+
+  // ================================================================ YouTube (pesquisa livre)
+  function openYouTube() {
+    const u = ui.current
+    u.yt = { ...u.yt, tab: 1, zone: "grid", f: 0, items: [], next: "", error: "", playing: null, full: false }
+    sfx.select()
+    go("youtube")
+    ytFetch(false)
+  }
+  function ytUrl(page = "") {
+    const y = ui.current.yt
+    const t = YT_TABS[y.tab]
+    if (y.title.startsWith("Canal: ")) return `/api/yt/channel?id=${encodeURIComponent(y.query)}&page=${page}`
+    if (t.kind === "search") return `/api/yt/search?q=${encodeURIComponent(y.query)}&page=${page}`
+    return `/api/yt/trending?cat=${t.cat}&region=PT&page=${page}`
+  }
+  async function ytFetch(more: boolean) {
+    const y = ui.current.yt
+    if (y.loading) return
+    if (YT_TABS[y.tab].kind === "search" && !y.query && !y.title.startsWith("Canal: ")) return
+    y.loading = true
+    y.error = ""
+    bump()
+    try {
+      const r = await fetch(ytUrl(more ? y.next : ""))
+      const d = await r.json()
+      if (d.error === "nokey") {
+        // sem chave no servidor: usa a app de canais
+        y.loading = false
+        toast("Pesquisa do YouTube ainda não configurada", "#ffb84d")
+        return openApp("youtube")
+      }
+      if (!r.ok) throw new Error(d.error || "erro")
+      y.items = more ? [...y.items, ...d.items] : d.items
+      y.next = d.next || ""
+      if (!more) y.f = 0
+    } catch (e) {
+      y.error = String(e).includes("quota") ? "Chegámos ao limite de pesquisas de hoje. Amanhã volta a dar." : "Não consegui falar com o YouTube. Tenta outra vez."
+    }
+    y.loading = false
+    bump()
+  }
+  function ytPlay(v: Video) {
+    const y = ui.current.yt
+    y.playing = v
+    y.zone = "player"
+    y.time = 0
+    y.paused = false
+    sfx.select()
+    bump()
+  }
+  function ytCmd2(func: string, args: unknown[] = []) {
+    frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "*")
+  }
+  function openKeyboard() {
+    const u = ui.current
+    u.kb = { text: u.yt.query, key: 11, caps: false }
+    u.overlay = "keyboard"
+    sfx.select()
+    syncTyping()
+    bump()
+  }
+  function syncTyping() {
+    const on = ui.current.overlay === "keyboard"
+    for (const r of remotes.current.values()) r.send({ t: "typing", on, text: ui.current.kb.text, label: "Pesquisar no YouTube" })
+  }
+  function kbDone() {
+    clearKeys()
+    const u = ui.current
+    const q = u.kb.text.trim()
+    u.overlay = null
+    syncTyping()
+    if (!q) return bump()
+    u.yt = { ...u.yt, tab: 0, query: q, title: `Resultados: ${q}`, zone: "grid", f: 0, items: [], next: "" }
+    sfx.select()
+    bump()
+    ytFetch(false)
+  }
+  function kbCancel() {
+    clearKeys()
+    ui.current.overlay = null
+    syncTyping()
+    sfx.back()
+    bump()
+  }
+  function navKeyboard(ps: Press[]) {
+    const kb = ui.current.kb
+    const type = (k: number) => {
+      if (k >= 40) {
+        const sp = k - 40
+        if (sp === 0) kb.caps = !kb.caps
+        if (sp === 1 && kb.text.length < 60) kb.text += " "
+        if (sp === 2) kb.text = kb.text.slice(0, -1)
+        if (sp === 3) return kbDone()
+      } else if (kb.text.length < 60) {
+        const ch = KB_ROWS[Math.floor(k / 10)][k % 10]
+        kb.text += kb.caps ? ch.toUpperCase() : ch
+      }
+      sfx.tick()
+      syncTyping()
+      bump()
+    }
+    for (const p of ps) {
+      const row = Math.floor(kb.key / 10)
+      const col = kb.key % 10
+      if (p.left || p.right) {
+        const d = p.right ? 1 : -1
+        kb.key = row === 4 ? 40 + ((kb.key - 40 + d + 4) % 4) : row * 10 + ((col + d + 10) % 10)
+        sfx.tick()
+        bump()
+      }
+      if (p.up && row > 0) {
+        kb.key = row === 4 ? 30 + Math.min(9, (kb.key - 40) * 3) : kb.key - 10
+        sfx.tick()
+        bump()
+      }
+      if (p.down && row < 4) {
+        kb.key = row === 3 ? 40 + Math.min(3, Math.floor(col / 2.5)) : kb.key + 10
+        sfx.tick()
+        bump()
+      }
+      if (p.a) type(kb.key)
+      if (p.c) type(42)
+      if (p.d) type(41)
+      if (p.start) return kbDone()
+      if (p.b) return kbCancel()
+    }
+  }
+  function navYouTube(ps: Press[]) {
+    const u = ui.current
+    const y = u.yt
+    const COLS = gridCols(4)
+    for (const p of ps) {
+      if (y.zone === "player") {
+        if (p.b) {
+          if (y.full) y.full = false
+          else y.zone = "grid"
+          sfx.back()
+          bump()
+        }
+        if (p.a) {
+          ytCmd2(y.paused ? "playVideo" : "pauseVideo")
+          y.paused = !y.paused
+          bump()
+        }
+        if (p.left || p.right) {
+          ytCmd2("seekTo", [Math.max(0, y.time + (p.right ? 10 : -10)), true])
+          y.time = Math.max(0, y.time + (p.right ? 10 : -10))
+        }
+        if (p.d) {
+          y.full = !y.full
+          bump()
+        }
+        if (p.c && y.playing) {
+          // mais vídeos deste canal
+          y.title = `Canal: ${y.playing.channel}`
+          y.query = y.playing.channelId
+          y.zone = "grid"
+          y.items = []
+          y.next = ""
+          sfx.select()
+          ytFetch(false)
+        }
+        continue
+      }
+      if (y.zone === "tabs") {
+        if (p.left || p.right) {
+          y.tab = clamp(y.tab + (p.right ? 1 : -1), 0, YT_TABS.length - 1)
+          sfx.tick()
+          bump()
+        }
+        if (p.a || p.down) {
+          if (YT_TABS[y.tab].kind === "search") {
+            if (p.a) openKeyboard()
+            else if (y.items.length) y.zone = "grid"
+          } else {
+            const changed = y.title !== YT_TABS[y.tab].label
+            y.title = YT_TABS[y.tab].label
+            y.zone = "grid"
+            if (changed || !y.items.length) {
+              y.items = []
+              ytFetch(false)
+            }
+          }
+          sfx.tick()
+          bump()
+        }
+        if (p.b) {
+          sfx.back()
+          go("home")
+        }
+        continue
+      }
+      // grelha
+      const n = y.items.length
+      if (p.left || p.right) {
+        y.f = clamp(y.f + (p.right ? 1 : -1), 0, Math.max(0, n - 1))
+        sfx.tick()
+        bump()
+      }
+      if (p.down && y.f + COLS < n) {
+        y.f += COLS
+        sfx.tick()
+        bump()
+      }
+      if (p.up) {
+        if (y.f < COLS) y.zone = "tabs"
+        else y.f -= COLS
+        sfx.tick()
+        bump()
+      }
+      if (y.next && y.f >= n - COLS * 2 && !y.loading) ytFetch(true)
+      if (p.a && y.items[y.f]) ytPlay(y.items[y.f])
+      if (p.c || p.d) openKeyboard()
+      if (p.l1 || p.r1) {
+        y.tab = clamp(y.tab + (p.r1 ? 1 : -1), 1, YT_TABS.length - 1)
+        y.title = YT_TABS[y.tab].label
+        y.items = []
+        ytFetch(false)
+        sfx.tick()
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+
+  // ================================================================ apps dentro da box
+  function openApp(id: string) {
+    ui.current.ap = { id, f: 0, playing: -1, full: false }
+    sfx.select()
+    go("app")
+  }
+  function ytCmd(func: string) {
+    frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*")
+  }
+  function navApp(ps: Press[]) {
+    const u = ui.current
+    const ap = u.ap
+    const app = IN_BOX[ap.id]
+    if (!app) return go("home")
+    for (const p of ps) {
+      if (ap.full) {
+        if (p.b || p.d) {
+          ap.full = false
+          sfx.back()
+          bump()
+        }
+        if (ap.id === "youtube") {
+          if (p.a) ytCmd(ytPaused.current ? "playVideo" : "pauseVideo"), (ytPaused.current = !ytPaused.current)
+          if (p.r1) ytCmd("nextVideo")
+          if (p.l1) ytCmd("previousVideo")
+        }
+        continue
+      }
+      if (p.up || p.down) {
+        ap.f = clamp(ap.f + (p.down ? 1 : -1), 0, app.list.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.a) {
+        if (ap.playing === ap.f && ap.id === "youtube") {
+          ytCmd(ytPaused.current ? "playVideo" : "pauseVideo")
+          ytPaused.current = !ytPaused.current
+        } else {
+          ap.playing = ap.f
+          ytPaused.current = false
+          sfx.select()
+          bump()
+        }
+      }
+      if (ap.id === "youtube" && ap.playing >= 0) {
+        if (p.r1) ytCmd("nextVideo")
+        if (p.l1) ytCmd("previousVideo")
+      }
+      if (p.d && ap.playing >= 0) {
+        ap.full = true
+        sfx.select()
+        bump()
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+
+  function startDownload(it: Item) {
+    if (ui.current.busy) return
+    ui.current.busy = true
+    sfx.select()
+    toast(`A descarregar ${it.title}…`, "#19e3b1", <Download className="size-[2.2vh]" />)
+    download(it.id, (p) => setDl({ id: it.id, p }))
+      .then(() => {
+        toast(`${it.title} está pronto a jogar`, "#19e3b1", <Check className="size-[2.2vh]" />)
+        sfx.join()
+      })
+      .catch(() => toast("Não foi possível descarregar", "#ff5d5d"))
+      .finally(() => {
+        ui.current.busy = false
+        setDl(null)
+      })
+  }
+
+  function openUrl(it: Item) {
+    if (!it.url) return
+    if (it.needsPad && !playersRef.current.some((p) => p.kind === "pad")) toast("Este jogo precisa de um comando PS4/PS5/Xbox ligado à TV", "#ffb84d", <Gamepad2 className="size-[2.2vh]" />)
+    sfx.select()
+    setTimeout(() => location.assign(it.url!), 700)
+  }
+
+  // ================================================================ loja
+  function navStore(ps: Press[]) {
+    const u = ui.current
+    const st = u.st
+    const list = storeList(st.cat)
+    const COLS = gridCols(4)
+    for (const p of ps) {
+      if (st.zone === "detail") {
+        if (p.b) {
+          st.zone = "grid"
+          st.detail = null
+          sfx.back()
+          bump()
+        }
+        if (p.a && st.detail) {
+          const it = byId(st.detail)!
+          activate(it)
+        }
+        continue
+      }
+      if (st.zone === "cats") {
+        if (p.left || p.right) {
+          st.cat = clamp(st.cat + (p.right ? 1 : -1), 0, STORE_CATS.length - 1)
+          st.f = 0
+          sfx.tick()
+          bump()
+        }
+        if (p.down || p.a) {
+          st.zone = "grid"
+          sfx.tick()
+          bump()
+        }
+        if (p.b) {
+          sfx.back()
+          go("home")
+        }
+        continue
+      }
+      if (p.left || p.right) {
+        st.f = clamp(st.f + (p.right ? 1 : -1), 0, list.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.down && st.f + COLS < list.length) {
+        st.f += COLS
+        sfx.tick()
+        bump()
+      }
+      if (p.up) {
+        if (st.f < COLS) st.zone = "cats"
+        else st.f -= COLS
+        sfx.tick()
+        bump()
+      }
+      if (p.l1 || p.r1) {
+        st.cat = clamp(st.cat + (p.r1 ? 1 : -1), 0, STORE_CATS.length - 1)
+        st.f = 0
+        sfx.tick()
+        bump()
+      }
+      if (p.a && list[st.f]) {
+        st.zone = "detail"
+        st.detail = list[st.f].id
+        sfx.select()
+        bump()
+      }
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+
+  /** quantas colunas a grelha tem de facto (depende do tamanho do ecrã) */
+  function gridCols(fallback: number) {
+    const g = document.querySelector("main .grid")
+    if (!g) return fallback
+    const n = getComputedStyle(g).gridTemplateColumns.split(" ").filter(Boolean).length
+    return n || fallback
+  }
+
+  // ================================================================ biblioteca
+  function navLibrary(ps: Press[]) {
+    const u = ui.current
+    const list = library
+      .get()
+      .map(byId)
+      .filter((x): x is Item => !!x)
+    const COLS = gridCols(5)
+    for (const p of ps) {
+      if (p.left || p.right) {
+        u.libF = clamp(u.libF + (p.right ? 1 : -1), 0, Math.max(0, list.length - 1))
+        sfx.tick()
+        bump()
+      }
+      if (p.down && u.libF + COLS < list.length) {
+        u.libF += COLS
+        sfx.tick()
+        bump()
+      }
+      if (p.up && u.libF >= COLS) {
+        u.libF -= COLS
+        sfx.tick()
+        bump()
+      }
+      if (p.a && list[u.libF]) activate(list[u.libF])
+      if (p.start && list[u.libF]) openItemMenu({ kind: "item", item: list[u.libF] })
+      if (p.d) openStore(0)
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+
+  // ================================================================ definições
+  function wallpaperChoices() {
+    const who = me()
+    const hasCustom = who ? !!getCustom(who.id) : false
+    return WALLPAPERS.filter((w) => w.id !== "custom" || hasCustom)
+  }
+  function navSettings(ps: Press[]) {
+    const u = ui.current
+    const se = u.se
+    for (const p of ps) {
+      if (se.zone === "secs") {
+        if (p.up || p.down) {
+          se.sec = clamp(se.sec + (p.down ? 1 : -1), 0, SECTIONS.length - 1)
+          se.row = 0
+          sfx.tick()
+          bump()
+        }
+        if (p.right || p.a) {
+          se.zone = "rows"
+          sfx.tick()
+          bump()
+        }
+        if (p.b) {
+          sfx.back()
+          go("home")
+        }
+        continue
+      }
+      const rows = SECTIONS[se.sec].rows
+      const row = rows[se.row]
+      if (p.up || p.down) {
+        se.row = clamp(se.row + (p.down ? 1 : -1), 0, rows.length - 1)
+        sfx.tick()
+        bump()
+        continue
+      }
+      if (p.b || (p.left && (row.kind === "action" || row.kind === "info" || row.kind === "bool"))) {
+        se.zone = "secs"
+        sfx.back()
+        bump()
+        continue
+      }
+      changeRow(row, p.right ? 1 : p.left ? -1 : 0, p.a, p.id)
+    }
+  }
+
+  function changeRow(row: Row, d: number, a: boolean, by: string) {
+    const u = ui.current
+    const cur = settings.get()
+    const who = me()
+    if (row.kind === "range" && d) {
+      setSetting(row.id, clamp((cur[row.id] as number) + d * row.step, row.min, row.max) as never)
+      sfx.tick()
+    }
+    if (row.kind === "bool" && (d || a)) {
+      setSetting(row.id, !cur[row.id] as never)
+      sfx.tick()
+    }
+    if (row.kind === "choice" && who && (d || a)) {
+      const list = wallpaperChoices()
+      const i = Math.max(0, list.findIndex((w) => w.id === who.wallpaper))
+      const next = list[(i + (d || 1) + list.length) % list.length]
+      updateProfile(who.id, { wallpaper: next.id })
+      sfx.tick()
+    }
+    if (row.kind === "cycle" && d) {
+      const n = playersRef.current.length || 1
+      u.se.kick = (u.se.kick + d + n) % n
+      sfx.tick()
+      bump()
+    }
+    if (row.kind === "cycle" && a) {
+      const target = playersRef.current[u.se.kick]
+      if (target && target.id !== by) {
+        toast(`${target.name} foi desligado`, target.color)
+        removePlayer(target.id)
+        u.se.kick = 0
+        sfx.select()
+      } else {
+        sfx.no()
+        if (target) toast("Não podes desligar o comando que estás a usar", "#ffb84d")
+      }
+    }
+    if (row.kind !== "action" || !a) return
+    sfx.select()
+    switch (row.id) {
+      case "editUser":
+        if (who) startNewUser(who.id)
+        break
+      case "switchUser":
+        switchUser()
+        break
+      case "newUser":
+        startNewUser(null)
+        break
+      case "deleteUser":
+        u.confirmF = 1
+        open("confirm")
+        break
+      case "pickImage":
+        fileInput.current?.click()
+        break
+      case "pair":
+        open("pair")
+        break
+      case "fullscreen":
+        fullscreen()
+        break
+      case "bluetooth":
+        openBluetooth()
+        break
+      case "install":
+        doInstall()
+        break
+      case "reset":
+        resetSettings()
+        toast("Definições repostas")
+        break
+      case "off":
+        if (isNativeApp()) quitApp()
+        else nav("/")
+        break
+    }
+  }
+
+  async function openBluetooth() {
+    if (await openBluetoothSettings()) return toast("Emparelha o comando e depois volta à Pilotbox", "#4dabff", <Bluetooth className="size-[2.2vh]" />)
+    if (isWindows()) {
+      location.href = "ms-settings:bluetooth"
+      toast("A abrir o Bluetooth do Windows…", "#4dabff", <Bluetooth className="size-[2.2vh]" />)
+    } else if (isAndroid()) toast("No Android: Definições → Dispositivos ligados → Sincronizar novo dispositivo", "#4dabff", <Bluetooth className="size-[2.2vh]" />)
+    else if (isIOS()) toast("No iPhone/iPad: Definições → Bluetooth", "#4dabff", <Bluetooth className="size-[2.2vh]" />)
+    else toast("Abre as definições de Bluetooth deste aparelho e emparelha o comando", "#4dabff", <Bluetooth className="size-[2.2vh]" />)
+  }
+  async function doInstall() {
+    if (isNativeApp()) return toast("Já estás na app da Pilotbox", "#19e3b1")
+    if (installed.get()) return toast("A Pilotbox já está instalada neste aparelho", "#19e3b1")
+    if (canInstall.get()) {
+      if (await install()) toast("Pilotbox instalada! Abre-a pelo ícone.", "#19e3b1")
+      return
+    }
+    toast(isIOS() ? "No Safari: Partilhar → Adicionar ao ecrã principal" : "No Chrome/Edge: menu ⋮ → Instalar a Pilotbox", "#ffb84d", <Download className="size-[2.2vh]" />)
+  }
+
+  async function onPickFile(f: File | undefined) {
+    const who = me()
+    if (!f || !who) return
+    try {
+      const data = await shrinkImage(f)
+      if (setCustom(who.id, data)) toast("Imagem de fundo atualizada", "#19e3b1")
+      else toast("A imagem é grande demais para guardar", "#ff5d5d")
+    } catch {
+      toast("Não consegui abrir essa imagem", "#ff5d5d")
+    }
+  }
+
+  // ================================================================ sobreposições
+  function navQuick(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.left || p.right) {
+        u.quickF = clamp(u.quickF + (p.right ? 1 : -1), 0, QUICK.length - 1)
+        sfx.tick()
+        bump()
+      }
+      if (p.b) {
+        u.overlay = null
+        sfx.back()
+        bump()
+      }
+      if (p.a) quickAction(QUICK[u.quickF].id)
+    }
+  }
+  function quickAction(id: (typeof QUICK)[number]["id"]) {
+    const u = ui.current
+    u.overlay = null
+    sfx.select()
+    if (id === "home") go("home")
+    if (id === "library") {
+      u.libF = 0
+      go("library")
+    }
+    if (id === "store") openStore(0)
+    if (id === "pair") open("pair")
+    if (id === "users") switchUser()
+    if (id === "settings") openSettings()
+    if (id === "off") (isNativeApp() ? quitApp() : nav("/"))
+    bump()
+  }
+  function navPair(ps: Press[]) {
+    for (const p of ps) {
+      if (p.b || p.a) {
+        ui.current.overlay = ui.current.screen === "game" ? "pause" : null
+        sfx.back()
+        bump()
+      }
+    }
+  }
+  const itemOpts = (it: Item) => [it.kind === "game" ? "Jogar" : "Abrir", "Ver na loja", it.kind === "game" ? "Desinstalar" : "Remover do início", "Cancelar"]
+  function navItemMenu(ps: Press[]) {
+    const u = ui.current
+    const m = u.itemMenu
+    const it = byId(m.id)
+    if (!it) return open(null)
+    const opts = itemOpts(it)
+    for (const p of ps) {
+      if (p.up || p.down) {
+        m.f = (m.f + (p.down ? 1 : opts.length - 1)) % opts.length
+        sfx.tick()
+        bump()
+      }
+      if (p.b || p.start) {
+        u.overlay = null
+        sfx.back()
+        bump()
+      }
+      if (p.a) itemChoose(m.f)
+    }
+  }
+  function itemChoose(f: number) {
+    const u = ui.current
+    const it = byId(u.itemMenu.id)
+    u.overlay = null
+    if (!it) return
+    if (f === 0) activate(it)
+    if (f === 1) {
+      openStore(0)
+      u.st.zone = "detail"
+      u.st.detail = it.id
+    }
+    if (f === 2) {
+      removeFromLibrary(it.id)
+      u.rowF = [clamp(u.rowF[0], 0, homeTiles(0).length - 1), clamp(u.rowF[1], 0, homeTiles(1).length - 1)]
+      u.libF = 0
+      sfx.select()
+      toast(`${it.title} ${it.kind === "game" ? "desinstalado" : "removido"}`)
+    }
+    bump()
+  }
+  function navConfirm(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.left || p.right || p.up || p.down) {
+        u.confirmF = 1 - u.confirmF
+        sfx.tick()
+        bump()
+      }
+      if (p.b) {
+        u.overlay = null
+        bump()
+      }
+      if (p.a) confirmChoose(u.confirmF)
+    }
+  }
+  function confirmChoose(f: number) {
+    const u = ui.current
+    u.overlay = null
+    if (f === 0) {
+      const who = me()
+      if (who) {
+        deleteProfile(who.id)
+        toast(`${who.name} foi eliminado`)
+        u.userF = 0
+        go("users")
+      }
+    }
+    bump()
+  }
+
+  // ================================================================ jogo
+  function navLobby(ps: Press[]) {
+    for (const p of ps) {
+      if (p.left || p.right) {
+        sfx.tick()
+        setPlayers((l) => l.map((x) => (x.id === p.id ? { ...x, team: p.left ? 0 : 1 } : x)))
+      }
+      if (p.c) open("pair")
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+      if (p.a || p.start) startGame()
+    }
+  }
+  function navEnd(ps: Press[]) {
+    for (const p of ps) {
+      if (p.a || p.start) startGame()
+      if (p.b) {
+        sfx.back()
+        go("home")
+      }
+    }
+  }
+  function navPause(ps: Press[]) {
+    const u = ui.current
+    for (const p of ps) {
+      if (p.up || p.down) {
+        u.pauseF = (u.pauseF + (p.down ? 1 : PAUSE.length - 1)) % PAUSE.length
+        sfx.tick()
+        bump()
+      }
+      if (p.b || p.start || p.home) {
+        u.overlay = null
+        bump()
+      }
+      if (p.a) pauseChoose(u.pauseF)
+    }
+  }
+  function pauseChoose(f: number) {
+    const u = ui.current
+    sfx.select()
+    if (f === 0) u.overlay = null
+    else if (f === 1) startGame()
+    else if (f === 2) u.overlay = "pair"
+    else go("home")
+    bump()
+  }
+
+  async function startGame() {
+    const list = playersRef.current
+    if (!list.length) {
+      toast("Liga pelo menos um comando para jogar", "#ffb84d", <Gamepad2 className="size-[2.2vh]" />)
+      sfx.no()
+      return
+    }
+    if (ui.current.busy) return
+    ui.current.busy = true
+    const { Football } = await import("./football")
+    ui.current.busy = false
+    game.current = new Football(
+      list.map((p) => ({ id: p.id, name: p.name, team: p.team, color: p.color })),
+      settings.get().minutes,
+    )
+    sfx.select()
+    go("game")
+  }
+
+  function runGame(dt: number) {
+    const g = game.current
+    if (!g) return
+    const framePads = new Map<string, Pad>()
+    for (const [id, p] of pads.current) framePads.set(id, dz(p))
+    for (const [id, l] of latch.current) if (l.has("a") || l.has("c")) framePads.set(id, { ...(framePads.get(id) ?? EMPTY_PAD), a: true })
+    latch.current.clear()
+    const ev = g.update(dt, framePads)
+    const vib = settings.get().vibrate
+    if (ev.kick) {
+      sfx.kick()
+      if (vib) remotes.current.get(ev.kick)?.send({ t: "buzz", ms: 25 })
+    }
+    if (ev.whistle) sfx.whistle()
+    if (ev.goal !== undefined) {
+      sfx.goal()
+      if (vib) for (const p of playersRef.current) if (p.team === ev.goal) remotes.current.get(p.id)?.send({ t: "buzz", ms: 300 })
+    }
+    if (ev.end) {
+      sfx.whistle()
+      setTimeout(() => go("end"), 900)
+    }
+  }
+
+  function drawGame(now: number) {
+    const g = game.current
+    const c = canvas.current
+    if (!g || !c) return
+    const dpr = window.devicePixelRatio || 1
+    const w = c.clientWidth
+    const h = c.clientHeight
+    if (c.width !== Math.round(w * dpr)) {
+      c.width = Math.round(w * dpr)
+      c.height = Math.round(h * dpr)
+    }
+    const ctx = c.getContext("2d")!
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    g.draw(ctx, w, h, now / 1000)
+  }
+
+  // a grelha anda sozinha para mostrar o que está escolhido
+  const focusKey = `${ui.current.screen}-${ui.current.st.f}-${ui.current.st.cat}-${ui.current.libF}-${ui.current.se.row}-${ui.current.se.sec}-${ui.current.ap.f}-${ui.current.yt.f}-${ui.current.yt.zone}`
+  useEffect(() => {
+    document.querySelector('[data-focus="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" })
+  }, [focusKey])
+
+  const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => {}))
+
+  // ================================================================ desenho
+  const u = ui.current
+  const who = users.find((p) => p.id === meId) ?? null
+  const time = new Date().toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })
+  const libItems = lib.map(byId).filter((x): x is Item => !!x)
+
+  const toastsEl = (
+    <div className="pointer-events-none fixed right-[3vw] top-[11vh] z-50 flex flex-col items-end gap-[1vh]">
+      {toasts.map((t) => (
+        <div key={t.id} className="console-toast flex items-center gap-[1.4vh] rounded-[1.6vh] bg-[#1b1c26]/95 px-[2vh] py-[1.4vh] text-[2vh] font-semibold shadow-2xl ring-1 ring-white/10 backdrop-blur">
+          <span className="grid size-[3.6vh] place-items-center rounded-full text-black" style={{ background: t.color }}>
+            {t.icon ?? <Check className="size-[2.2vh]" />}
+          </span>
+          {t.text}
+        </div>
+      ))}
+    </div>
+  )
+
+  const fileEl = (
+    <input
+      ref={fileInput}
+      type="file"
+      accept="image/*"
+      className="hidden"
+      onChange={(e) => {
+        onPickFile(e.target.files?.[0])
+        e.target.value = ""
+      }}
+    />
+  )
+
+  // ---- imagem de fundo
+  const focusedTile = u.screen === "home" ? homeTiles()[clamp(u.rowF[u.tab], 0, homeTiles().length - 1)] : undefined
+  const wpId = who?.wallpaper ?? "aurora"
+  const customUrl = who && wpId === "custom" ? customs[who.id] ?? getCustom(who.id) : ""
+  const gameArt = wpId === "game" && focusedTile?.kind === "item" ? focusedTile.item : null
+  const wpUrl = wpId === "custom" ? customUrl : WALLPAPERS.find((w) => w.id === wpId)?.url || "/wallpapers/aurora.svg"
+  const background = (
+    <div className="pointer-events-none absolute inset-0">
+      {gameArt ? (
+        <div key={gameArt.id} className="console-fade absolute inset-0">
+          <ItemArt it={gameArt} big />
+        </div>
+      ) : (
+        <div key={wpUrl} className="console-fade absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url("${wpUrl || "/wallpapers/aurora.svg"}")` }} />
+      )}
+      <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(5,6,10,.85)_0%,rgba(5,6,10,.35)_55%,rgba(5,6,10,.15)_100%)]" />
+      <div className="absolute inset-0 bg-[linear-gradient(0deg,rgba(5,6,10,.9)_0%,transparent_45%)]" />
+    </div>
+  )
+
+  const status = (
+    <div className="ml-auto flex items-center gap-[1.6vh] text-[2vh]">
+      {dl && (
+        <span className="flex items-center gap-[0.8vh] rounded-full bg-white/10 px-[1.4vh] py-[0.6vh] text-[1.7vh] font-semibold">
+          <Download className="size-[2vh] text-mint" /> {byId(dl.id)?.title} {Math.round(dl.p * 100)}%
+        </span>
+      )}
+      <span className="flex items-center gap-[0.6vh]" title="Comandos ligados">
+        {players.map((p) => (
+          <span key={p.id} className="grid size-[3.4vh] place-items-center rounded-full text-black" style={{ background: p.color }} title={`${p.name} · ${p.label}`}>
+            {p.kind === "phone" ? <Smartphone className="size-[1.9vh]" /> : p.kind === "pad" ? <Gamepad2 className="size-[1.9vh]" /> : <Keyboard className="size-[1.9vh]" />}
+          </span>
+        ))}
+      </span>
+      <button onClick={() => open("pair")} className="flex items-center gap-[0.6vh] rounded-full bg-white/10 px-[1.4vh] py-[0.6vh] font-logo text-[1.7vh] tracking-[.12em] text-mint">
+        <Smartphone className="size-[1.9vh]" /> {host.code}
+      </button>
+      {net === "error" ? <WifiOff className="size-[2.4vh] text-red-300" /> : <Wifi className={`size-[2.4vh] ${net === "ready" ? "text-white/80" : "animate-pulse text-white/40"}`} />}
+      {who && <Avatar i={who.avatar} size={4} />}
+      <span className="font-semibold tabular-nums">{time}</span>
+    </div>
+  )
+
+  const overlays = (
+    <>
+      {u.overlay === "pair" && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-black/75 backdrop-blur-md" onClick={() => open(u.screen === "game" ? "pause" : null)}>
+          <div className="grid w-[min(92vw,150vh)] grid-cols-[auto_1fr] gap-[5vh] rounded-[3vh] bg-[#14151d] p-[5vh]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex flex-col items-center text-center">
+              <p className="mb-[2vh] flex items-center gap-[1vh] text-[2.6vh] font-extrabold">
+                <Smartphone className="size-[3vh]" /> Telemóvel
+              </p>
+              <div className="rounded-[2vh] bg-white p-[1.4vh]">{qr ? <img src={qr} alt="QR" className="size-[32vh]" /> : <div className="size-[32vh]" />}</div>
+              <p className="mt-[2vh] text-[1.9vh] text-white/60">Lê o QR, ou abre {location.host}/c</p>
+              <p className="font-logo text-[6vh] tracking-[.18em] text-mint">{host.code}</p>
+            </div>
+            <div className="flex min-w-0 flex-col">
+              <p className="mb-[2vh] flex items-center gap-[1vh] text-[2.6vh] font-extrabold">
+                <Gamepad2 className="size-[3vh]" /> Comando PS4, PS5 ou Xbox
+              </p>
+              <div className="space-y-[1.6vh] text-[1.9vh] leading-relaxed text-white/75">
+                <p className="flex gap-[1.4vh]">
+                  <Cable className="mt-[0.3vh] size-[2.6vh] shrink-0 text-mint" />
+                  <span>
+                    <b className="text-white">Por cabo:</b> liga o comando por USB a este aparelho e carrega em qualquer botão. Fica logo ligado.
+                  </span>
+                </p>
+                <p className="flex gap-[1.4vh]">
+                  <Bluetooth className="mt-[0.3vh] size-[2.6vh] shrink-0 text-mint" />
+                  <span>
+                    <b className="text-white">Por Bluetooth:</b> põe o comando em modo de emparelhar e liga-o nas definições de Bluetooth deste aparelho (TV, PC ou portátil). Depois carrega num botão e a Pilotbox apanha-o sozinha.
+                  </span>
+                </p>
+                <div className="grid grid-cols-3 gap-[1vh] text-[1.6vh]">
+                  <span className="rounded-[1.2vh] bg-white/5 p-[1.2vh]">
+                    <b className="block text-white">PS4</b>SHARE + PS até a luz piscar
+                  </span>
+                  <span className="rounded-[1.2vh] bg-white/5 p-[1.2vh]">
+                    <b className="block text-white">PS5</b>CREATE + PS até a luz piscar
+                  </span>
+                  <span className="rounded-[1.2vh] bg-white/5 p-[1.2vh]">
+                    <b className="block text-white">Xbox</b>botão de emparelhar até o X piscar
+                  </span>
+                </div>
+              </div>
+              <button onClick={openBluetooth} className="mt-[2vh] flex w-fit items-center gap-[1vh] rounded-full bg-white/10 px-[2vh] py-[1vh] text-[1.8vh] font-bold">
+                <Bluetooth className="size-[2.2vh]" /> Abrir as definições de Bluetooth
+              </button>
+              <p className="mb-[1vh] mt-[3vh] text-[2vh] font-bold">Ligados agora ({players.length}/8)</p>
+              <div className="flex flex-wrap gap-[1vh]">
+                {players.length === 0 && <span className="animate-pulse text-[1.8vh] text-white/50">À espera de um comando…</span>}
+                {players.map((p) => (
+                  <span key={p.id} className="flex items-center gap-[1vh] rounded-full bg-white/10 py-[0.5vh] pl-[0.5vh] pr-[1.6vh] text-[1.8vh] font-semibold">
+                    <span className="grid size-[3.2vh] place-items-center rounded-full text-[1.6vh] font-black text-black" style={{ background: p.color }}>
+                      {p.slot + 1}
+                    </span>
+                    {p.name}
+                    <span className="text-white/50">· {p.label}</span>
+                  </span>
+                ))}
+              </div>
+              <div className="mt-auto pt-[3vh]">
+                <Hints items={[["a", "Fechar"]]} />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {u.overlay === "quick" && (
+        <div className="fixed inset-0 z-40 flex flex-col justify-end bg-black/50" onClick={() => open(null)}>
+          <div className="console-toast bg-[#14151d]/95 px-[4vw] pb-[4vh] pt-[3vh] backdrop-blur-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-[2vh] flex items-center gap-[1.6vh]">
+              {who && <Avatar i={who.avatar} size={5} />}
+              <div>
+                <p className="text-[2.4vh] font-extrabold">{who?.name}</p>
+                <p className="text-[1.6vh] text-white/55">
+                  {players.length} comando{players.length === 1 ? "" : "s"} ligado{players.length === 1 ? "" : "s"} · {time}
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-[1.4vh]">
+              {QUICK.map((q, i) => (
+                <button key={q.id} onClick={() => quickAction(q.id)} className={`flex w-[13vh] flex-col items-center gap-[1vh] rounded-[2vh] py-[2vh] text-[1.7vh] font-semibold transition-all ${u.quickF === i ? "scale-105 bg-white text-black" : "bg-white/[.07] text-white/80"}`}>
+                  <span className="[&>svg]:size-[3.6vh]">{q.icon}</span>
+                  {q.label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-[2.4vh]">
+              <Hints items={[["a", "Escolher"], ["b", "Fechar"]]} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {u.overlay === "item" &&
+        (() => {
+          const it = byId(u.itemMenu.id)
+          if (!it) return null
+          return (
+            <div className="fixed inset-0 z-40 grid place-items-center bg-black/70 backdrop-blur-sm" onClick={() => open(null)}>
+              <div className="w-[44vh] rounded-[2.4vh] bg-[#16171f] p-[3vh]" onClick={(e) => e.stopPropagation()}>
+                <p className="mb-[2vh] text-center text-[2.8vh] font-extrabold">
+                  {it.icon} {it.title}
+                </p>
+                {itemOpts(it).map((label, i) => (
+                  <button key={label} onClick={() => itemChoose(i)} className={`mb-[1vh] block w-full rounded-[1.4vh] px-[2vh] py-[1.5vh] text-left text-[2.1vh] font-bold ${u.itemMenu.f === i ? "bg-white text-black" : "bg-white/5"}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )
+        })()}
+
+      {u.overlay === "confirm" && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-black/70 backdrop-blur-sm">
+          <div className="w-[60vh] rounded-[2.4vh] bg-[#16171f] p-[3.4vh] text-center">
+            <p className="text-[3vh] font-extrabold">Eliminar {who?.name}?</p>
+            <p className="mt-[1vh] text-[1.9vh] text-white/60">O utilizador e a imagem de fundo dele saem desta consola. Os jogos instalados ficam.</p>
+            <div className="mt-[3vh] grid grid-cols-2 gap-[1.4vh]">
+              {["Eliminar", "Cancelar"].map((l, i) => (
+                <button key={l} onClick={() => confirmChoose(i)} className={`rounded-[1.4vh] py-[1.6vh] text-[2.2vh] font-bold ${u.confirmF === i ? (i === 0 ? "bg-red-400 text-black" : "bg-white text-black") : "bg-white/5"}`}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {u.overlay === "keyboard" && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-black/80 backdrop-blur-md">
+          <div className="flex flex-col items-center">
+            <p className="mb-[2vh] text-[3vh] font-extrabold">Pesquisar no YouTube</p>
+            <div className="mb-[2.4vh] flex h-[8vh] w-[80vh] items-center rounded-[1.6vh] bg-white/10 px-[2.4vh] text-[3.4vh] font-bold">
+              🔍&nbsp;{u.kb.text || <span className="text-white/35">Escreve aqui…</span>}
+              <span className="ml-[0.3vh] h-[4.6vh] w-[0.4vh] animate-pulse bg-mint" />
+            </div>
+            <div className="rounded-[2vh] bg-white/[.06] p-[1.6vh]">
+              {KB_ROWS.map((r, ri) => (
+                <div key={r} className="mb-[0.8vh] flex gap-[0.8vh]">
+                  {[...r].map((ch, ci) => {
+                    const k = ri * 10 + ci
+                    return (
+                      <button
+                        key={ch}
+                        onClick={() => {
+                          u.kb.key = k
+                          u.kb.text += u.kb.caps ? ch.toUpperCase() : ch
+                          syncTyping()
+                          bump()
+                        }}
+                        className={`grid size-[7vh] place-items-center rounded-[1.2vh] text-[2.8vh] font-bold ${u.kb.key === k ? "bg-white text-black" : "bg-white/10"}`}
+                      >
+                        {u.kb.caps ? ch.toUpperCase() : ch}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+              <div className="flex gap-[0.8vh]">
+                {["Aa", "Espaço", "Apagar", "Pesquisar"].map((s2, i) => (
+                  <button
+                    key={s2}
+                    onClick={() => {
+                      if (i === 0) u.kb.caps = !u.kb.caps
+                      if (i === 1) u.kb.text += " "
+                      if (i === 2) u.kb.text = u.kb.text.slice(0, -1)
+                      if (i === 3) return kbDone()
+                      syncTyping()
+                      bump()
+                    }}
+                    className={`h-[7vh] rounded-[1.2vh] text-[2.2vh] font-bold ${i === 1 ? "flex-[2]" : "flex-1"} ${u.kb.key === 40 + i ? "bg-white text-black" : i === 3 ? "bg-mint/80 text-black" : "bg-white/10"}`}
+                  >
+                    {s2}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="mt-[2.4vh]">
+              <Hints items={[["a", "Escrever"], ["c", "Apagar"], ["d", "Espaço"], ["start", "Pesquisar"], ["b", "Cancelar"]]} />
+            </div>
+            <p className="mt-[1.2vh] flex items-center gap-[1vh] text-[1.7vh] text-white/55">
+              <Smartphone className="size-[2vh]" /> Mais rápido: escreve no telemóvel que está ligado como comando.
+            </p>
+          </div>
+        </div>
+      )}
+      {u.saver && (
+        <div className="fixed inset-0 z-50 bg-black">
+          <div className="console-saver absolute flex flex-col items-center">
+            <img src="/logo.svg" alt="" className="size-[10vh] opacity-80" />
+            <p className="mt-2 text-[6vh] font-light tabular-nums text-white/70">{time}</p>
+          </div>
+        </div>
+      )}
+      {toastsEl}
+      {fileEl}
+    </>
+  )
+
+  // ------------------------------------------------------------------ arranque
+  if (u.screen === "boot")
+    return (
+      <div className="fixed inset-0 grid place-items-center bg-black text-white">
+        <div className="console-boot flex flex-col items-center">
+          <img src="/logo.svg" alt="" className="mb-[3vh] size-[16vh]" />
+          <p className="font-logo text-[5vh] uppercase leading-none">
+            Pilot<span className="text-mint">box</span>
+          </p>
+        </div>
+      </div>
+    )
+
+  // ------------------------------------------------------------------ jogo
+  if (u.screen === "game")
+    return (
+      <div className="fixed inset-0 bg-black text-white">
+        <canvas ref={canvas} className="h-full w-full" />
+        {u.overlay === "pause" && (
+          <div className="absolute inset-0 grid place-items-center bg-black/70 backdrop-blur-sm">
+            <div className="w-[52vh] rounded-[2.4vh] bg-[#16171f] p-[3vh]">
+              <p className="mb-[2vh] text-center text-[3.4vh] font-extrabold">Pausa</p>
+              {PAUSE.map((label, i) => (
+                <button key={label} onClick={() => pauseChoose(i)} className={`mb-[1vh] block w-full rounded-[1.4vh] px-[2vh] py-[1.6vh] text-left text-[2.4vh] font-bold ${u.pauseF === i ? "bg-white text-black" : "bg-white/5"}`}>
+                  {label}
+                </button>
+              ))}
+              <div className="mt-[1.6vh] flex justify-center">
+                <Hints items={[["a", "Escolher"], ["b", "Continuar"]]} />
+              </div>
+            </div>
+          </div>
+        )}
+        {overlays}
+      </div>
+    )
+
+  // ------------------------------------------------------------------ quem está a jogar?
+  if (u.screen === "users") {
+    const list = users
+    return (
+      <div className="fixed inset-0 overflow-hidden bg-[#07080c] text-white">
+        <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-50" style={{ backgroundImage: "url(/wallpapers/aurora.svg)" }} />
+        <div className="pointer-events-none absolute inset-0 bg-black/50" />
+        <div className="relative flex h-full flex-col items-center justify-center">
+          <p className="mb-[1vh] font-logo text-[2.4vh] uppercase tracking-[.2em] text-white/60">
+            Pilot<span className="text-mint">box</span>
+          </p>
+          <p className="mb-[7vh] text-[4.6vh] font-extrabold">{list.length ? "Quem está a jogar?" : "Bem-vindo! Cria o teu utilizador."}</p>
+          <div className="flex items-end gap-[4vh]">
+            {[...list, null].map((p, i) => {
+              const on = u.userF === i
+              return (
+                <button
+                  key={p?.id ?? "add"}
+                  onClick={() => {
+                    u.userF = i
+                    pickUser(i)
+                  }}
+                  className={`flex w-[20vh] flex-col items-center gap-[2vh] transition-all duration-200 ${on ? "" : "opacity-55"}`}
+                >
+                  {p ? (
+                    <span className={`transition-transform duration-200 ${on ? "scale-110" : ""}`}>
+                      <Avatar i={p.avatar} size={17} ring={on} />
+                    </span>
+                  ) : (
+                    <span className={`grid size-[17vh] place-items-center rounded-full border-[0.4vh] border-dashed border-white/40 text-[7vh] font-light transition-transform duration-200 ${on ? "scale-110 border-solid border-white bg-white/10" : ""}`}>+</span>
+                  )}
+                  <span className={`text-[2.4vh] font-bold ${on ? "" : "text-white/70"}`}>{p ? p.name : "Adicionar utilizador"}</span>
+                </button>
+              )
+            })}
+          </div>
+          <div className="absolute bottom-[5vh] left-[4vw] right-[4vw] flex items-end justify-between">
+            <Hints items={[["a", "Entrar"], ["c", "Ligar comandos"], ...(who ? ([["b", "Voltar"]] as [keyof typeof GLYPH, string][]) : [])]} />
+            <button onClick={() => open("pair")} className="flex items-center gap-[2vh] rounded-[2vh] bg-white/[.07] p-[1.4vh] pr-[2.4vh] text-left backdrop-blur">
+              {qr && <img src={qr} alt="" className="size-[10vh] rounded-[1vh]" />}
+              <span>
+                <span className="block text-[1.7vh] text-white/60">Usa o telemóvel como comando</span>
+                <span className="font-logo text-[3.6vh] tracking-[.16em] text-mint">{host.code}</span>
+                <span className="block text-[1.5vh] text-white/50">
+                  {players.length ? `${players.length} comando${players.length > 1 ? "s" : ""} ligado${players.length > 1 ? "s" : ""}` : "ou liga um comando PS4/PS5/Xbox"}
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
+        {overlays}
+      </div>
+    )
+  }
+
+  // ------------------------------------------------------------------ novo utilizador / editar
+  if (u.screen === "newuser") {
+    const nu = u.nu
+    const shown = (ch: string) => (nu.caps || nu.name === "" || nu.name.endsWith(" ") ? ch.toUpperCase() : ch)
+    return (
+      <div className="fixed inset-0 overflow-hidden bg-[#07080c] text-white">
+        <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-40" style={{ backgroundImage: "url(/wallpapers/aurora.svg)" }} />
+        <div className="relative flex h-full flex-col items-center justify-center">
+          <p className="mb-[3vh] text-[3.6vh] font-extrabold">{nu.editId ? "Editar utilizador" : "Novo utilizador"}</p>
+          <div className={`mb-[3vh] flex items-center gap-[2vh] rounded-full p-[1vh] ${nu.zone === 0 ? "bg-white/10 ring-[0.4vh] ring-white" : ""}`}>
+            <span className="px-[1vh] text-[3vh] text-white/50">◀</span>
+            {[-2, -1, 0, 1, 2].map((d) => {
+              const i = (nu.avatar + d + AVATARS.length) % AVATARS.length
+              return (
+                <button
+                  key={d}
+                  onClick={() => {
+                    nu.avatar = i
+                    nu.zone = 0
+                    bump()
+                  }}
+                  className={`transition-all ${d === 0 ? "" : "opacity-40"}`}
+                >
+                  <Avatar i={i} size={d === 0 ? 13 : 8} />
+                </button>
+              )
+            })}
+            <span className="px-[1vh] text-[3vh] text-white/50">▶</span>
+          </div>
+          <div className="mb-[3vh] flex h-[8vh] w-[70vh] items-center rounded-[1.6vh] bg-white/10 px-[2.4vh] text-[4vh] font-bold">
+            {nu.name || <span className="text-white/35">Escreve o teu nome</span>}
+            <span className="ml-[0.3vh] h-[5vh] w-[0.4vh] animate-pulse bg-mint" />
+          </div>
+          <div className={`rounded-[2vh] p-[1.6vh] ${nu.zone === 1 ? "bg-white/[.06]" : "opacity-60"}`}>
+            {KB_ROWS.map((r, ri) => (
+              <div key={r} className="mb-[0.8vh] flex gap-[0.8vh]">
+                {[...r].map((ch, ci) => {
+                  const k = ri * 10 + ci
+                  return (
+                    <button
+                      key={ch}
+                      onClick={() => {
+                        nu.zone = 1
+                        nu.key = k
+                        typeKey(k)
+                      }}
+                      className={`grid size-[7vh] place-items-center rounded-[1.2vh] text-[2.8vh] font-bold ${nu.zone === 1 && nu.key === k ? "bg-white text-black" : "bg-white/10"}`}
+                    >
+                      {shown(ch)}
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
+            <div className="flex gap-[0.8vh]">
+              {KB_SPECIAL.map((s, i) => {
+                const k = 40 + i
+                return (
+                  <button
+                    key={s}
+                    onClick={() => {
+                      nu.zone = 1
+                      nu.key = k
+                      typeKey(k)
+                    }}
+                    className={`h-[7vh] rounded-[1.2vh] text-[2.2vh] font-bold ${i === 1 ? "flex-[2]" : "flex-1"} ${nu.zone === 1 && nu.key === k ? "bg-white text-black" : i === 3 ? "bg-mint/80 text-black" : "bg-white/10"} ${i === 0 && nu.caps ? "ring-[0.3vh] ring-mint" : ""}`}
+                  >
+                    {s}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <div className="mt-[3vh]">
+            <Hints items={[["a", "Escrever"], ["c", "Apagar"], ["d", "Espaço"], ["start", "Concluir"], ["b", "Voltar"]]} />
+          </div>
+          <p className="mt-[1.4vh] text-[1.6vh] text-white/45">Também podes escrever com um teclado ligado à TV.</p>
+        </div>
+        {overlays}
+      </div>
+    )
+  }
+
+  // ------------------------------------------------------------------ ecrãs com barra de topo
+  const scale = cfg.scale / 100
+  let content: ReactNode = null
+  let hints: [keyof typeof GLYPH, string][] = []
+  let header: ReactNode = null
+
+  if (u.screen === "home") {
+    const tiles = homeTiles()
+    const f = clamp(u.rowF[u.tab], 0, tiles.length - 1)
+    const t = tiles[f]
+    header = (
+      <div className="flex items-center gap-[3vh]">
+        {TOP.slice(0, 2).map((name, i) => (
+          <button
+            key={name}
+            onClick={() => {
+              u.tab = i
+              u.topF = i
+              u.zone = "row"
+              bump()
+            }}
+            className={`rounded-full px-[2vh] py-[0.8vh] text-[2.6vh] font-bold transition-colors ${u.zone === "top" && u.topF === i ? "bg-white text-black" : u.tab === i ? "text-white" : "text-white/50"}`}
+          >
+            {name}
+          </button>
+        ))}
+        <button onClick={openSettings} className={`grid size-[5vh] place-items-center rounded-full ${u.zone === "top" && u.topF === 2 ? "bg-white text-black" : "text-white/70"}`} title="Definições">
+          <Settings2 className="size-[3vh]" />
+        </button>
+        <button onClick={switchUser} className={`rounded-full ${u.zone === "top" && u.topF === 3 ? "ring-[0.4vh] ring-white" : ""}`} title="Mudar de utilizador">
+          <span className="flex items-center gap-[1vh] rounded-full bg-white/10 py-[0.4vh] pl-[0.4vh] pr-[1.6vh] text-[1.9vh] font-semibold">
+            {who && <Avatar i={who.avatar} size={3.6} />}
+            {who?.name}
+          </span>
+        </button>
+      </div>
+    )
+    const tileLabel = (x: Tile) => (x.kind === "item" ? x.item.title : x.kind === "store" ? "Pilotbox Store" : x.kind === "library" ? "Biblioteca de jogos" : "Todas as apps")
+    const step = 13.5 // vh por cartão
+    content = (
+      <>
+        <div className="relative h-[20vh]">
+          <div className="absolute left-0 top-[2vh] flex items-center gap-[2vh] transition-transform duration-300 ease-out" style={{ transform: `translateX(-${Math.max(0, f - 1) * step}vh)` }}>
+            {tiles.map((x, i) => {
+              const on = i === f
+              const lit = on && u.zone !== "top"
+              return (
+                <div key={x.kind === "item" ? x.item.id : x.kind} className="flex items-center gap-[2.4vh]">
+                  <button
+                    onClick={() => {
+                      if (u.rowF[u.tab] === i) activateTile(x)
+                      u.rowF[u.tab] = i
+                      u.zone = "row"
+                      bump()
+                    }}
+                    className={`relative shrink-0 overflow-hidden rounded-[2vh] shadow-2xl transition-all duration-200 ${on ? "size-[16vh]" : "size-[11.5vh] opacity-85"} ${lit && u.zone === "row" ? "ring-[0.5vh] ring-white ring-offset-[0.5vh] ring-offset-transparent" : ""}`}
+                  >
+                    {x.kind === "item" ? <ItemArt it={x.item} /> : <SpecialArt t={x.kind} />}
+                    {x.kind === "item" && dl?.id === x.item.id && (
+                      <span className="absolute inset-x-0 bottom-0 h-[0.8vh] bg-black/50">
+                        <span className="block h-full bg-mint" style={{ width: `${dl.p * 100}%` }} />
+                      </span>
+                    )}
+                  </button>
+                  {on && <span className="max-w-[30vh] whitespace-nowrap text-[2.8vh] font-bold drop-shadow-lg">{tileLabel(x)}</span>}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+
+        {t && (
+          <div key={tileLabel(t)} className="console-fade mt-[8vh] max-w-[80vh]">
+            {t.kind === "item" ? (
+              <>
+                <p className="flex items-center gap-[1vh] text-[1.8vh] font-semibold uppercase tracking-wider text-white/60">
+                  {t.item.kind === "game" ? "Jogo Pilotbox" : t.item.kind === "cloud" ? (
+                    <>
+                      <Cloud className="size-[2vh]" /> Na nuvem
+                    </>
+                  ) : (
+                    "Aplicação"
+                  )}
+                  <span>· {t.item.players}</span>
+                </p>
+                <p className="mt-[1vh] text-[8vh] font-black leading-[0.95] drop-shadow-2xl">{t.item.title}</p>
+                <p className="mt-[2vh] max-w-[70vh] text-[2.1vh] leading-relaxed text-white/80">{t.item.desc}</p>
+              </>
+            ) : (
+              <>
+                <p className="text-[8vh] font-black leading-[0.95]">{tileLabel(t)}</p>
+                <p className="mt-[2vh] text-[2.1vh] text-white/80">
+                  {t.kind === "store" ? "Descobre e descarrega jogos, jogos na nuvem como o Fortnite, e apps." : t.kind === "library" ? `Tens ${libItems.length} jogo${libItems.length === 1 ? "" : "s"} e app${libItems.length === 1 ? "" : "s"} instalados.` : "Encontra mais apps de vídeo e música na loja."}
+                </p>
+              </>
+            )}
+            <div className="mt-[4vh] flex items-center gap-[1.6vh]">
+              <button onClick={() => activateTile(t)} className={`rounded-full px-[5vh] py-[1.8vh] text-[2.6vh] font-extrabold transition-all ${u.zone === "hero" && u.heroF === 0 ? "scale-105 bg-white text-black ring-[0.4vh] ring-white/40 ring-offset-[0.4vh] ring-offset-transparent" : "bg-white/15"}`}>
+                {t.kind === "item" ? actionLabel(t.item, true, dl?.id === t.item.id) : "Abrir"}
+              </button>
+              {t.kind === "item" && (
+                <button onClick={() => openItemMenu(t)} className={`grid size-[7vh] place-items-center rounded-full text-[3vh] font-black transition-all ${u.zone === "hero" && u.heroF === 1 ? "bg-white text-black" : "bg-white/15"}`}>
+                  ⋯
+                </button>
+              )}
+            </div>
+            {t.kind === "item" && t.item.needsPad && (
+              <p className="mt-[2vh] flex items-center gap-[1vh] text-[1.8vh] text-white/60">
+                <Gamepad2 className="size-[2.2vh]" /> Precisa de um comando PS4/PS5/Xbox ligado à TV
+              </p>
+            )}
+          </div>
+        )}
+      </>
+    )
+    hints =
+      u.zone === "top"
+        ? [
+            ["a", "Escolher"],
+            ["c", "Ligar comandos"],
+          ]
+        : [
+            ["a", t?.kind === "item" ? actionLabel(t.item, true, false) : "Abrir"],
+            ["start", "Opções"],
+            ["c", "Ligar comandos"],
+            ["home", "Centro de controlo"],
+          ]
+  }
+
+  if (u.screen === "store") {
+    const st = u.st
+    const list = storeList(st.cat)
+    header = (
+      <div className="flex items-center gap-[2vh]">
+        <span className="flex items-center gap-[1.2vh] whitespace-nowrap text-[2.8vh] font-extrabold">
+          <span className="grid size-[5vh] place-items-center rounded-[1.2vh] bg-gradient-to-br from-mint to-[#0c6d8f]">
+            <ShoppingBag className="size-[3vh]" />
+          </span>
+          Pilotbox Store
+        </span>
+        {st.zone !== "detail" &&
+          STORE_CATS.map((c, i) => (
+            <button
+              key={c}
+              onClick={() => {
+                st.cat = i
+                st.f = 0
+                bump()
+              }}
+              className={`whitespace-nowrap rounded-full px-[2vh] py-[0.7vh] text-[2.1vh] font-bold ${st.cat === i ? (st.zone === "cats" ? "bg-white text-black" : "bg-white/15") : "text-white/55"}`}
+            >
+              {c}
+            </button>
+          ))}
+      </div>
+    )
+    if (st.zone === "detail" && st.detail) {
+      const it = byId(st.detail)!
+      const have = lib.includes(it.id)
+      const downloading = dl?.id === it.id
+      content = (
+        <div className="console-fade grid h-full grid-cols-[1fr_auto] gap-[5vh] pt-[2vh]">
+          <div className="flex min-w-0 flex-col">
+            <p className="text-[1.9vh] font-semibold uppercase tracking-wider text-white/60">{it.sub}</p>
+            <p className="mt-[1vh] text-[8vh] font-black leading-[0.95]">{it.title}</p>
+            <p className="mt-[2.4vh] max-w-[75vh] text-[2.2vh] leading-relaxed text-white/80">{it.desc}</p>
+            <div className="mt-[3vh] flex flex-wrap gap-[1.4vh] text-[1.8vh] text-white/70">
+              <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">
+                <Users className="mr-[0.6vh] inline size-[2vh]" />
+                {it.players}
+              </span>
+              <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">{it.kind === "game" ? `Tamanho: ${it.size}` : it.kind === "cloud" ? "Corre na nuvem" : "Aplicação web"}</span>
+              <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">Grátis</span>
+              {it.needsPad && (
+                <span className="rounded-full bg-white/10 px-[1.6vh] py-[0.6vh]">
+                  <Gamepad2 className="mr-[0.6vh] inline size-[2vh]" />
+                  Precisa de comando PS/Xbox
+                </span>
+              )}
+            </div>
+            <div className="mt-[5vh] flex items-center gap-[2vh]">
+              <button onClick={() => activate(it)} className={`relative overflow-hidden rounded-full px-[6vh] py-[2vh] text-[2.8vh] font-extrabold ${!it.ready ? "bg-white/10 text-white/50" : "bg-white text-black"}`}>
+                {downloading && <span className="absolute inset-y-0 left-0 bg-mint/60" style={{ width: `${dl!.p * 100}%` }} />}
+                <span className="relative">
+                  {downloading ? `A descarregar ${Math.round(dl!.p * 100)}%` : have && it.kind === "game" ? "Jogar" : actionLabel(it, have, false)}
+                </span>
+              </button>
+              {have && <span className="flex items-center gap-[0.8vh] text-[2vh] text-mint">
+                <Check className="size-[2.4vh]" /> {it.kind === "game" ? "Instalado" : "No teu início"}
+              </span>}
+            </div>
+          </div>
+          <div className="relative aspect-[3/4] h-[60vh] overflow-hidden rounded-[3vh] shadow-2xl">
+            <ItemArt it={it} />
+          </div>
+        </div>
+      )
+      hints = [
+        ["a", it.ready ? (have && it.kind === "game" ? "Jogar" : actionLabel(it, have, downloading)) : "Brevemente"],
+        ["b", "Voltar"],
+      ]
+    } else {
+      content = (
+        <div className="grid h-full grid-cols-[repeat(auto-fill,minmax(min(30vh,40vw),1fr))] content-start gap-[2.4vh] overflow-y-auto px-[1.4vh] pb-[4vh] pt-[1.4vh] [scrollbar-width:none]">
+          {list.map((it, i) => {
+            const on = st.zone === "grid" && st.f === i
+            const have = lib.includes(it.id)
+            return (
+              <button
+                key={it.id}
+                data-focus={on ? "true" : undefined}
+                onClick={() => {
+                  st.f = i
+                  st.zone = "detail"
+                  st.detail = it.id
+                  bump()
+                }}
+                className={`text-left transition-all duration-150 ${on ? "scale-[1.04]" : "opacity-85"}`}
+              >
+                <span className={`relative block aspect-[16/10] overflow-hidden rounded-[2vh] ${on ? "ring-[0.5vh] ring-white" : ""}`}>
+                  <ItemArt it={it} />
+                  <span className="absolute left-[1.2vh] top-[1.2vh] flex gap-[0.6vh]">
+                    {it.kind !== "game" && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">{it.kind === "cloud" ? "☁ Nuvem" : "App"}</span>}
+                    {have && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">✓ {it.kind === "game" ? "Instalado" : "Adicionado"}</span>}
+                    {!it.ready && <span className="rounded-full bg-black/45 px-[1vh] py-[0.3vh] text-[1.4vh] font-bold">Brevemente</span>}
+                  </span>
+                  {dl?.id === it.id && (
+                    <span className="absolute inset-x-0 bottom-0 h-[0.8vh] bg-black/50">
+                      <span className="block h-full bg-mint" style={{ width: `${dl.p * 100}%` }} />
+                    </span>
+                  )}
+                </span>
+                <span className="mt-[1vh] block text-[2.2vh] font-bold">{it.title}</span>
+                <span className="block text-[1.6vh] text-white/55">{it.ready ? (it.kind === "game" ? `Grátis · ${it.size}` : "Grátis") : "Brevemente"}</span>
+              </button>
+            )
+          })}
+        </div>
+      )
+      hints = [
+        ["a", "Ver"],
+        ["b", "Sair da loja"],
+      ]
+    }
+  }
+
+  if (u.screen === "library") {
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <Library className="size-[3.4vh]" /> Biblioteca de jogos
+      </span>
+    )
+    content = libItems.length ? (
+      <div className="grid h-full grid-cols-[repeat(auto-fill,minmax(min(22vh,30vw),1fr))] content-start gap-[2.4vh] overflow-y-auto px-[1.4vh] pb-[4vh] pt-[1.4vh] [scrollbar-width:none]">
+        {libItems.map((it, i) => {
+          const on = u.libF === i
+          return (
+            <button
+              key={it.id}
+              data-focus={on ? "true" : undefined}
+              onClick={() => {
+                u.libF = i
+                activate(it)
+              }}
+              className={`text-left transition-all ${on ? "scale-[1.05]" : "opacity-80"}`}
+            >
+              <span className={`relative block aspect-square overflow-hidden rounded-[2vh] ${on ? "ring-[0.5vh] ring-white" : ""}`}>
+                <ItemArt it={it} />
+              </span>
+              <span className="mt-[1vh] block text-[2vh] font-bold">{it.title}</span>
+              <span className="block text-[1.5vh] text-white/55">{it.kind === "game" ? "Instalado" : it.kind === "cloud" ? "Na nuvem" : "App"}</span>
+            </button>
+          )
+        })}
+      </div>
+    ) : (
+      <div className="grid h-[50vh] place-items-center text-center text-[2.4vh] text-white/60">A biblioteca está vazia. Carrega em △ para ir à loja.</div>
+    )
+    hints = [
+      ["a", "Jogar / abrir"],
+      ["start", "Opções"],
+      ["d", "Loja"],
+      ["b", "Voltar"],
+    ]
+  }
+
+  if (u.screen === "settings") {
+    const se = u.se
+    const sec = SECTIONS[se.sec]
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <Settings2 className="size-[3.4vh]" /> Definições
+      </span>
+    )
+    const value = (r: Row): ReactNode => {
+      if (r.kind === "range") return `${cfg[r.id]}${r.unit}`
+      if (r.kind === "bool") return cfg[r.id] ? "Ligado" : "Desligado"
+      if (r.kind === "choice") return `◀ ${WALLPAPERS.find((w) => w.id === who?.wallpaper)?.name ?? "Aurora"} ▶`
+      if (r.kind === "cycle") return players[se.kick] ? `◀ ${players[se.kick].name} ▶` : "Nenhum ligado"
+      return null
+    }
+    content = (
+      <div className="grid h-full grid-cols-[38vh_1fr] gap-[4vh] pt-[1vh]">
+        <div className="space-y-[0.8vh]">
+          {SECTIONS.map((s, i) => (
+            <button
+              key={s.name}
+              onClick={() => {
+                se.sec = i
+                se.row = 0
+                se.zone = "rows"
+                bump()
+              }}
+              className={`flex w-full items-center gap-[1.6vh] rounded-[1.6vh] px-[2vh] py-[1.6vh] text-left text-[2.2vh] font-bold [&_svg]:size-[2.8vh] ${se.sec === i ? (se.zone === "secs" ? "bg-white text-black" : "bg-white/15") : "text-white/70"}`}
+            >
+              {s.icon}
+              {s.name}
+            </button>
+          ))}
+        </div>
+        <div className="min-w-0">
+          <p className="mb-[2vh] text-[3.4vh] font-extrabold">{sec.name}</p>
+          {sec.name === "Utilizadores" && who && (
+            <div className="mb-[2vh] flex items-center gap-[2vh] rounded-[2vh] bg-white/[.06] p-[2vh]">
+              <Avatar i={who.avatar} size={8} />
+              <div>
+                <p className="text-[2.8vh] font-extrabold">{who.name}</p>
+                <p className="text-[1.7vh] text-white/55">Utilizador desde {new Date(who.createdAt).toLocaleDateString("pt-PT")}</p>
+              </div>
+            </div>
+          )}
+          <div className="space-y-[0.8vh]">
+            {sec.rows.map((r, i) => {
+              const on = se.zone === "rows" && se.row === i
+              return (
+                <button
+                  key={r.id}
+                  onClick={() => {
+                    se.zone = "rows"
+                    se.row = i
+                    changeRow(r, r.kind === "range" ? 1 : 0, r.kind !== "range", "mouse")
+                    bump()
+                  }}
+                  className={`flex w-full items-center justify-between gap-[2vh] rounded-[1.4vh] px-[2.4vh] py-[1.6vh] text-left text-[2.1vh] ${on ? "bg-white text-black" : "bg-white/[.06]"}`}
+                >
+                  <span>
+                    <span className="block font-semibold">{r.label}</span>
+                    {"hint" in r && r.hint && <span className={`block text-[1.6vh] ${on ? "text-black/60" : "text-white/50"}`}>{r.hint}</span>}
+                  </span>
+                  <span className="flex items-center gap-[1.4vh] font-bold">
+                    {r.kind === "range" && (
+                      <span className={`h-[0.8vh] w-[22vh] overflow-hidden rounded-full ${on ? "bg-black/15" : "bg-white/10"}`}>
+                        <span className="block h-full rounded-full bg-mint" style={{ width: `${(((cfg[r.id] as number) - r.min) / (r.max - r.min)) * 100}%` }} />
+                      </span>
+                    )}
+                    {value(r)}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          {sec.name === "Tema e fundo" && (
+            <div className="mt-[2.4vh] flex gap-[1.4vh] overflow-hidden">
+              {wallpaperChoices().map((w) => (
+                <button
+                  key={w.id}
+                  onClick={() => who && updateProfile(who.id, { wallpaper: w.id })}
+                  className={`relative h-[11vh] w-[18vh] shrink-0 overflow-hidden rounded-[1.4vh] bg-cover bg-center ${who?.wallpaper === w.id ? "ring-[0.4vh] ring-mint" : "opacity-70"}`}
+                  style={{ backgroundImage: w.id === "custom" ? `url("${who ? getCustom(who.id) : ""}")` : w.url ? `url(${w.url})` : "linear-gradient(135deg,#1f8a43,#7b2ff7)" }}
+                >
+                  <span className="absolute inset-x-0 bottom-0 bg-black/55 px-[1vh] py-[0.4vh] text-[1.4vh] font-semibold">{w.id === "game" ? "Arte do jogo" : w.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {sec.name === "Comandos" && (
+            <div className="mt-[2.4vh] rounded-[2vh] bg-white/[.05] p-[2vh]">
+              <p className="mb-[1.2vh] text-[2vh] font-bold">Ligados ({players.length}/8)</p>
+              {players.length === 0 && <p className="text-[1.8vh] text-white/50">Nenhum comando ligado.</p>}
+              {players.map((p) => (
+                <div key={p.id} className="flex items-center gap-[1.4vh] py-[0.7vh] text-[1.9vh]">
+                  <span className="grid size-[3.4vh] place-items-center rounded-full text-[1.6vh] font-black text-black" style={{ background: p.color }}>
+                    {p.slot + 1}
+                  </span>
+                  <span className="flex-1 truncate">
+                    {p.name} <span className="text-white/45">· {p.label}</span>
+                  </span>
+                  <span className={`tabular-nums ${p.kind !== "phone" ? "text-white/50" : p.ms === undefined ? "text-white/40" : p.ms < 60 ? "text-emerald-300" : p.ms < 150 ? "text-amber-300" : "text-red-300"}`}>
+                    {p.kind === "phone" ? (p.ms === undefined ? "…" : `${p.ms} ms`) : p.kind === "pad" ? "USB/Bluetooth" : "teclado"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    )
+    hints =
+      se.zone === "secs"
+        ? [
+            ["a", "Entrar"],
+            ["b", "Voltar ao início"],
+          ]
+        : [
+            ["a", "Escolher"],
+            ["b", "Voltar"],
+          ]
+  }
+
+  if (u.screen === "app") {
+    const ap = u.ap
+    const app = IN_BOX[ap.id]
+    const playing = app?.list[ap.playing]
+    header = app && (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <span className="grid size-[5vh] place-items-center rounded-[1.2vh] text-[2.8vh]" style={{ background: app.color }}>
+          {app.icon}
+        </span>
+        {app.title}
+      </span>
+    )
+    content = app && (
+      <div className="grid h-full grid-cols-[minmax(26vh,38vh)_1fr] gap-[3vh] pt-[1vh]">
+        <div className="min-h-0 space-y-[0.8vh] overflow-y-auto pr-[0.6vh] [scrollbar-width:none]">
+          {app.list.map((e, i) => (
+            <button
+              key={e.id}
+              data-focus={ap.f === i ? "true" : undefined}
+              onClick={() => {
+                ap.f = i
+                ap.playing = i
+                bump()
+              }}
+              className={`flex w-full items-center gap-[1.4vh] rounded-[1.6vh] px-[1.8vh] py-[1.4vh] text-left ${ap.f === i ? "bg-white text-black" : "bg-white/[.07]"}`}
+            >
+              <span className="grid size-[5vh] shrink-0 place-items-center rounded-full text-[2.4vh]" style={{ background: app.color }}>
+                {ap.playing === i ? "♪" : app.icon}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[2.1vh] font-bold">{e.title}</span>
+                <span className={`block truncate text-[1.6vh] ${ap.f === i ? "text-black/60" : "text-white/55"}`}>{e.sub}</span>
+              </span>
+            </button>
+          ))}
+          <p className="px-[0.6vh] pt-[1.4vh] text-[1.6vh] leading-relaxed text-white/50">{app.note}</p>
+        </div>
+        <div className={ap.full ? "fixed inset-0 z-30 bg-black" : "relative min-h-0 overflow-hidden rounded-[2.4vh] bg-black/60 ring-1 ring-white/10"}>
+          {playing ? (
+            <iframe
+              ref={frame}
+              key={playing.id}
+              src={playing.src()}
+              title={playing.title}
+              className="absolute inset-0 h-full w-full border-0"
+              allow="autoplay; encrypted-media; fullscreen; picture-in-picture; clipboard-write"
+              allowFullScreen
+            />
+          ) : (
+            <div className="grid h-full place-items-center p-[4vh] text-center">
+              <div>
+                <p className="text-[8vh]">{app.icon}</p>
+                <p className="mt-[1vh] text-[2.6vh] font-bold">Escolhe à esquerda e carrega em ✕</p>
+                <p className="mt-[1vh] text-[1.8vh] text-white/55">Abre aqui dentro da Pilotbox</p>
+              </div>
+            </div>
+          )}
+          {ap.full && (
+            <div className="pointer-events-none absolute bottom-[3vh] left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-[2vh] py-[1vh]">
+              <Hints items={[["b", "Sair do ecrã inteiro"]]} />
+            </div>
+          )}
+        </div>
+      </div>
+    )
+    hints = [
+      ["a", playing && ap.playing === ap.f ? (ap.id === "youtube" ? "Tocar / pausar" : "A tocar") : "Abrir"],
+      ["d", "Ecrã inteiro"],
+      ["b", "Sair da app"],
+      ["home", "Centro de controlo"],
+    ]
+  }
+
+  if (u.screen === "youtube") {
+    const y = u.yt
+    header = (
+      <div className="flex min-w-0 items-center gap-[1.6vh]">
+        <span className="flex items-center gap-[1.2vh] whitespace-nowrap text-[2.8vh] font-extrabold">
+          <span className="grid h-[4.4vh] w-[6.2vh] place-items-center rounded-[1.2vh] bg-[#ff0033] text-[2.2vh]">▶</span>
+          YouTube
+        </span>
+        <div className="flex min-w-0 gap-[0.8vh] overflow-hidden">
+          {YT_TABS.map((t, i) => (
+            <button
+              key={t.label}
+              onClick={() => {
+                y.tab = i
+                if (t.kind === "search") openKeyboard()
+                else {
+                  y.title = t.label
+                  y.zone = "grid"
+                  y.items = []
+                  ytFetch(false)
+                }
+              }}
+              className={`whitespace-nowrap rounded-full px-[1.8vh] py-[0.7vh] text-[1.9vh] font-bold ${y.tab === i ? (y.zone === "tabs" ? "bg-white text-black" : "bg-white/15") : "text-white/55"}`}
+            >
+              {t.kind === "search" ? `🔍 ${y.query && !y.title.startsWith("Canal") ? y.query : "Pesquisar"}` : t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+    if (y.zone === "player" && y.playing) {
+      const v = y.playing
+      content = (
+        <div className={y.full ? "fixed inset-0 z-30 bg-black" : "flex h-full flex-col"}>
+          <div className={y.full ? "absolute inset-0" : "relative min-h-0 flex-1 overflow-hidden rounded-[2.4vh] bg-black"}>
+            <iframe
+              ref={frame}
+              key={v.id}
+              src={`https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&enablejsapi=1&rel=0&playsinline=1&origin=${encodeURIComponent(location.origin)}`}
+              title={v.title}
+              className="absolute inset-0 h-full w-full border-0"
+              allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+              allowFullScreen
+            />
+          </div>
+          {!y.full && (
+            <div className="mt-[1.6vh]">
+              <p className="line-clamp-1 text-[2.6vh] font-extrabold">{v.title}</p>
+              <p className="text-[1.8vh] text-white/60">
+                {v.channel} · {fmtViews(v.views)} visualizações · {ago(v.published)}
+              </p>
+            </div>
+          )}
+        </div>
+      )
+      hints = [
+        ["a", y.paused ? "Tocar" : "Pausar"],
+        ["d", y.full ? "Sair do ecrã inteiro" : "Ecrã inteiro"],
+        ["c", "Mais deste canal"],
+        ["b", "Voltar"],
+      ]
+    } else {
+      content = (
+        <div className="flex h-full flex-col">
+          <p className="mb-[1.4vh] text-[2.6vh] font-extrabold">{y.title || YT_TABS[y.tab].label}</p>
+          {y.error && <p className="rounded-[1.4vh] bg-red-500/15 p-[1.6vh] text-[2vh] text-red-200">{y.error}</p>}
+          {!y.error && !y.loading && y.items.length === 0 && (
+            <div className="grid flex-1 place-items-center text-center">
+              <div>
+                <p className="text-[7vh]">🔍</p>
+                <p className="text-[2.4vh] font-bold">Pesquisa o que quiseres</p>
+                <p className="mt-[1vh] text-[1.8vh] text-white/55">Carrega em □ ou △, ou escreve no telemóvel.</p>
+              </div>
+            </div>
+          )}
+          <div className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(min(34vh,45vw),1fr))] content-start gap-[2.4vh] overflow-y-auto px-[1vh] pb-[4vh] pt-[1vh] [scrollbar-width:none]">
+            {y.items.map((v, i) => {
+              const on = y.zone === "grid" && y.f === i
+              return (
+                <button
+                  key={v.id + i}
+                  data-focus={on ? "true" : undefined}
+                  onClick={() => {
+                    y.f = i
+                    ytPlay(v)
+                  }}
+                  className={`text-left transition-transform duration-150 ${on ? "scale-[1.04]" : ""}`}
+                >
+                  <span className={`relative block aspect-video overflow-hidden rounded-[1.6vh] bg-white/5 ${on ? "ring-[0.5vh] ring-white" : ""}`}>
+                    {v.thumb && <img src={v.thumb} alt="" loading="lazy" className="h-full w-full object-cover" />}
+                    {(v.duration || v.live) && <span className={`absolute bottom-[1vh] right-[1vh] rounded-[0.6vh] px-[0.8vh] py-[0.2vh] text-[1.5vh] font-bold ${v.live ? "bg-red-600" : "bg-black/80"}`}>{v.live ? "AO VIVO" : v.duration}</span>}
+                  </span>
+                  <span className="mt-[1vh] line-clamp-2 text-[1.9vh] font-bold leading-snug">{v.title}</span>
+                  <span className="mt-[0.4vh] block truncate text-[1.6vh] text-white/55">
+                    {v.channel}
+                    {v.views !== undefined && ` · ${fmtViews(v.views)}`} · {ago(v.published)}
+                  </span>
+                </button>
+              )
+            })}
+            {y.loading && Array.from({ length: 8 }).map((_, i) => <span key={"l" + i} className="aspect-video animate-pulse rounded-[1.6vh] bg-white/[.06]" />)}
+          </div>
+        </div>
+      )
+      hints = [
+        ["a", "Ver"],
+        ["c", "Pesquisar"],
+        ["b", "Sair do YouTube"],
+        ["home", "Centro de controlo"],
+      ]
+    }
+  }
+
+  if (u.screen === "lobby") {
+    header = <span className="text-[2.8vh] font-extrabold">⚽ Futebol</span>
+    content = (
+      <>
+        <p className="mb-[3vh] text-[4vh] font-extrabold">Escolham as equipas</p>
+        <div className="grid grid-cols-2 gap-[3vh]">
+          {([0, 1] as const).map((tm) => (
+            <div key={tm} className="min-h-[40vh] rounded-[2.4vh] p-[2.4vh] backdrop-blur" style={{ background: `${TEAM_COLORS[tm]}22`, border: `0.3vh solid ${TEAM_COLORS[tm]}` }}>
+              <p className="mb-[2vh] text-[3vh] font-extrabold" style={{ color: TEAM_COLORS[tm] }}>
+                {TEAM_NAMES[tm]}
+              </p>
+              <div className="space-y-[1.2vh]">
+                {players
+                  .filter((p) => p.team === tm)
+                  .map((p) => (
+                    <div key={p.id} className="flex items-center gap-[1.4vh] rounded-[1.4vh] bg-black/35 px-[1.4vh] py-[1vh] text-[2.2vh] font-semibold">
+                      <span className="grid size-[4vh] place-items-center rounded-full font-black text-black" style={{ background: p.color }}>
+                        {p.slot + 1}
+                      </span>
+                      {p.name}
+                      <span className="ml-auto text-[1.6vh] text-white/45">{p.label}</span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </div>
+        {players.length === 0 && <p className="mt-[3vh] text-[2.2vh] text-amber-200">Ainda não há comandos ligados. Carrega em □ ou lê o código no canto.</p>}
+      </>
+    )
+    hints = [
+      ["a", `Começar (${cfg.minutes} min)`],
+      ["c", "Ligar comandos"],
+      ["b", "Voltar"],
+    ]
+  }
+
+  if (u.screen === "end") {
+    const g = game.current
+    header = <span className="text-[2.8vh] font-extrabold">⚽ Futebol</span>
+    content = g && (
+      <div className="grid h-[70vh] place-items-center text-center">
+        <div>
+          <p className="text-[3vh] text-white/60">Fim do jogo</p>
+          <p className="my-[2vh] text-[14vh] font-black leading-none">
+            <span style={{ color: TEAM_COLORS[0] }}>{g.score[0]}</span> <span className="text-white/40">–</span> <span style={{ color: TEAM_COLORS[1] }}>{g.score[1]}</span>
+          </p>
+          <p className="text-[4vh] font-extrabold">{g.score[0] === g.score[1] ? "Empate!" : `Ganharam os ${TEAM_NAMES[g.score[0] > g.score[1] ? 0 : 1]}! 🏆`}</p>
+        </div>
+      </div>
+    )
+    hints = [
+      ["a", "Jogar outra vez"],
+      ["b", "Menu"],
+    ]
+  }
+
+  return (
+    <div className="fixed inset-0 overflow-hidden bg-[#07080c] text-white">
+      {background}
+      <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `scale(${scale})`, width: `${100 / scale}vw`, height: `${100 / scale}vh` }}>
+        <div className="flex h-full flex-col px-[5vw] pb-[4vh] pt-[4vh]">
+          <header className="relative z-10 flex items-center gap-[3vh]">
+            {header}
+            {status}
+          </header>
+          <main className="relative min-h-0 flex-1 pt-[2vh]">{content}</main>
+          <footer className="relative">
+            <Hints items={hints} />
+          </footer>
+        </div>
+      </div>
+      {overlays}
+    </div>
+  )
+}

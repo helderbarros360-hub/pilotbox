@@ -1,0 +1,102 @@
+// Ponte entre a box (site) e a app instalada (Windows/Mac/Linux com Electron, Android com Capacitor).
+// Na app instalada, o YouTube, o Spotify e a Twitch abrem COMPLETOS dentro da box.
+import { Capacitor } from "@capacitor/core"
+
+type DesktopBridge = {
+  platform: "desktop"
+  version: string
+  openApp(url: string, kind: string): Promise<void>
+  openBluetooth(): Promise<void>
+  quit(): void
+  onAppClosed(cb: () => void): void
+}
+declare global {
+  interface Window {
+    pilotboxNative?: DesktopBridge
+  }
+}
+
+export type NativePlatform = "desktop" | "android" | "ios" | null
+export function nativePlatform(): NativePlatform {
+  if (typeof window === "undefined") return null
+  if (window.pilotboxNative) return "desktop"
+  if (Capacitor.isNativePlatform()) return Capacitor.getPlatform() as "android" | "ios"
+  return null
+}
+export const isNativeApp = () => nativePlatform() !== null
+
+/** apps completas que só funcionam dentro da app instalada */
+export const FULL_APPS: Record<string, { url: string; ua?: string }> = {
+  // a versão "TV" do YouTube, feita para comando (só abre se o aparelho parecer uma consola)
+  youtube: { url: "https://www.youtube.com/tv", ua: "Mozilla/5.0 (PS4; Leanback Shell) Cobalt/25.lts.40.1035033; compatible; Pilotbox/1.0" },
+  spotify: { url: "https://open.spotify.com" },
+  twitch: { url: "https://www.twitch.tv" },
+}
+
+const closedListeners = new Set<() => void>()
+export function onFullAppClosed(cb: () => void) {
+  closedListeners.add(cb)
+  return () => {
+    closedListeners.delete(cb)
+  }
+}
+let wired = false
+function wire() {
+  if (wired) return
+  wired = true
+  window.pilotboxNative?.onAppClosed(() => closedListeners.forEach((f) => f()))
+}
+
+/** abre a app completa; devolve false se não for possível (então usa-se a versão do site) */
+export async function openFullApp(id: string): Promise<boolean> {
+  const app = FULL_APPS[id]
+  const p = nativePlatform()
+  if (!app || !p) return false
+  try {
+    if (p === "desktop") {
+      wire()
+      await window.pilotboxNative!.openApp(app.url, id)
+      return true
+    }
+    const { InAppBrowser, DefaultWebViewOptions } = await import("@capacitor/inappbrowser")
+    const sub = await InAppBrowser.addListener("browserClosed", () => {
+      closedListeners.forEach((f) => f())
+      sub.remove()
+    })
+    await InAppBrowser.openInWebView({
+      url: app.url,
+      options: {
+        ...DefaultWebViewOptions,
+        showURL: false,
+        showToolbar: false,
+        customWebViewUserAgent: app.ua ?? null,
+        android: { ...DefaultWebViewOptions.android, hardwareBack: true, pauseMedia: true },
+      },
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** abre as definições de Bluetooth do aparelho; false se não for possível */
+export async function openBluetoothSettings(): Promise<boolean> {
+  const p = nativePlatform()
+  try {
+    if (p === "desktop") {
+      await window.pilotboxNative!.openBluetooth()
+      return true
+    }
+    if (p === "android" || p === "ios") {
+      const { NativeSettings, AndroidSettings, IOSSettings } = await import("capacitor-native-settings")
+      await NativeSettings.open({ optionAndroid: AndroidSettings.Bluetooth, optionIOS: IOSSettings.App })
+      return true
+    }
+  } catch {}
+  return false
+}
+
+export function quitApp() {
+  if (window.pilotboxNative) window.pilotboxNative.quit()
+  else if (Capacitor.isNativePlatform()) import("@capacitor/app").then(({ App }) => App.exitApp().catch(() => {}))
+}

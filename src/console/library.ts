@@ -1,0 +1,125 @@
+// Loja e biblioteca da consola
+import { createStore } from "@/lib/mini-store"
+
+export type Item = {
+  id: string
+  title: string
+  kind: "game" | "cloud" | "app" // game = jogo da Pilotbox (descarrega-se); cloud = jogo na nuvem; app = aplicação
+  ready: boolean
+  sub: string
+  desc: string
+  players: string
+  size: string
+  bg: string
+  icon: string
+  url?: string
+  needsPad?: boolean
+  media?: boolean // aparece no separador "Multimédia"
+}
+
+export const STORE: Item[] = [
+  {
+    id: "futebol",
+    title: "Futebol",
+    kind: "game",
+    ready: true,
+    sub: "Desporto · 1 a 8 jogadores",
+    desc: "Futebol visto de cima, 1 contra 1 até 4 contra 4. Corre, passa, chuta e marca antes que o tempo acabe.",
+    players: "1–8 jogadores",
+    size: "6 KB",
+    bg: "linear-gradient(135deg,#1f8a43,#0d4f25)",
+    icon: "⚽",
+  },
+  { id: "corrida", title: "Corrida", kind: "game", ready: false, sub: "Brevemente", desc: "Corridas de carrinhos vistos de cima, até 8 jogadores no mesmo ecrã.", players: "1–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ff5d5d,#7a1f2b)", icon: "🏎️" },
+  { id: "tanques", title: "Tanques", kind: "game", ready: false, sub: "Brevemente", desc: "Batalha de tanques em arenas destrutíveis, equipa contra equipa.", players: "2–8 jogadores", size: "—", bg: "linear-gradient(135deg,#6c4bff,#22175c)", icon: "💥" },
+  { id: "desenhar", title: "Desenha e adivinha", kind: "game", ready: false, sub: "Brevemente", desc: "Desenha no telemóvel e os outros adivinham na TV.", players: "3–8 jogadores", size: "—", bg: "linear-gradient(135deg,#ffb84d,#8a4a00)", icon: "🎨" },
+  {
+    id: "fortnite",
+    title: "Fortnite",
+    kind: "cloud",
+    ready: true,
+    sub: "Na nuvem · Xbox Cloud Gaming",
+    desc: "Corre na nuvem através do Xbox Cloud Gaming. Precisa de uma conta Microsoft e de um comando PS4/Xbox ligado a este aparelho.",
+    players: "Online",
+    size: "Nuvem",
+    bg: "linear-gradient(135deg,#7b2ff7,#1d0a4a)",
+    icon: "🪂",
+    url: "https://www.xbox.com/play",
+    needsPad: true,
+  },
+  {
+    id: "xbox",
+    title: "Xbox Cloud Gaming",
+    kind: "app",
+    ready: true,
+    sub: "Centenas de jogos na nuvem",
+    desc: "Joga jogos da Xbox sem os descarregar. Alguns são grátis, outros precisam de Game Pass. Precisa de comando.",
+    players: "Depende do jogo",
+    size: "Nuvem",
+    bg: "linear-gradient(135deg,#107c10,#0a3d0a)",
+    icon: "☁️",
+    url: "https://www.xbox.com/play",
+    needsPad: true,
+  },
+  {
+    id: "gfn",
+    title: "GeForce NOW",
+    kind: "app",
+    ready: true,
+    sub: "Os teus jogos da Steam e Epic",
+    desc: "Joga na nuvem os jogos que já tens na Steam ou na Epic Games. Tem uma versão grátis com filas de espera. Precisa de comando.",
+    players: "Depende do jogo",
+    size: "Nuvem",
+    bg: "linear-gradient(135deg,#76b900,#2c4a00)",
+    icon: "🎮",
+    url: "https://play.geforcenow.com",
+    needsPad: true,
+  },
+  { id: "youtube", title: "YouTube", kind: "app", media: true, ready: true, sub: "Vídeos na TV", desc: "Pesquisa e vê qualquer vídeo, os vídeos em alta e os teus canais, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#ff0033,#6b0015)", icon: "▶️", url: "https://www.youtube.com/tv" },
+  { id: "twitch", title: "Twitch", kind: "app", media: true, ready: true, sub: "Diretos de jogos", desc: "Diretos dos teus streamers preferidos, dentro da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#9146ff,#2b0d66)", icon: "📺", url: "https://www.twitch.tv" },
+  { id: "spotify", title: "Spotify", kind: "app", media: true, ready: true, sub: "Música enquanto jogas", desc: "Ouve as playlists mais populares enquanto jogas, sem sair da Pilotbox.", players: "—", size: "Web", bg: "linear-gradient(135deg,#1db954,#0b3d1c)", icon: "🎵", url: "https://open.spotify.com" },
+]
+
+const KEY = "playbox:library"
+function load(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) || "null")
+    if (Array.isArray(v)) return v
+  } catch {}
+  // a consola já vem com estes instalados (como a PS5 traz alguns)
+  return ["futebol", "youtube"]
+}
+export const library = createStore<string[]>(load())
+function save(v: string[]) {
+  library.set(v)
+  try {
+    localStorage.setItem(KEY, JSON.stringify(v))
+  } catch {}
+}
+export const owned = (id: string) => library.get().includes(id)
+export const addToLibrary = (id: string) => !owned(id) && save([id, ...library.get()])
+export const removeFromLibrary = (id: string) => save(library.get().filter((x) => x !== id))
+export const touch = (id: string) => save([id, ...library.get().filter((x) => x !== id)])
+
+/** "Descarregar" um jogo da Pilotbox: vai buscar o código do jogo e guarda-o no aparelho */
+export async function download(id: string, onProgress: (p: number) => void) {
+  const started = performance.now()
+  let done = false
+  const job = (async () => {
+    if (id === "futebol") await import("./football")
+    done = true
+  })()
+  // progresso suave (no mínimo ~1,6 s para se ver a barra)
+  await new Promise<void>((res) => {
+    const tick = () => {
+      const t = (performance.now() - started) / 1600
+      const p = done ? Math.min(1, Math.max(t, 0.9)) : Math.min(0.9, t)
+      onProgress(p)
+      if (p >= 1) return res()
+      requestAnimationFrame(tick)
+    }
+    tick()
+  })
+  await job
+  addToLibrary(id)
+}
