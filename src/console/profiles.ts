@@ -7,6 +7,8 @@ export type Profile = {
   avatar: number // índice em AVATARS
   wallpaper: string // id em WALLPAPERS, "game" (arte do jogo) ou "custom"
   acc?: string // conta online (ID online para amigos)
+  uid?: string // conta Pilotbox (e-mail) — a mesma em todas as boxes
+  email?: string
   createdAt: number
 }
 
@@ -65,8 +67,9 @@ export function signIn(id: string) {
 }
 export const me = () => profiles.get().find((p) => p.id === current.get()) ?? null
 
-export function createProfile(name: string, avatar: number): Profile {
-  const p: Profile = { id: Math.random().toString(36).slice(2, 10), name: name.trim().slice(0, 16) || "Jogador", avatar, wallpaper: "game", createdAt: Date.now() }
+export const newProfileId = () => Math.random().toString(36).slice(2, 10)
+export function createProfile(name: string, avatar: number, extra: Partial<Profile> = {}): Profile {
+  const p: Profile = { id: newProfileId(), name: name.trim().slice(0, 16) || "Jogador", avatar, wallpaper: "game", createdAt: Date.now(), ...extra }
   save([...profiles.get(), p])
   return p
 }

@@ -8,23 +8,26 @@ import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
 import { GENRES, OFFICIAL_ART, type Genre, STORE, artCache, artFor, addToLibrary, download, gfnItems, library, mergePc, pcItem, pcItems, refreshGfn, removeFromLibrary, siteLogo, steamCover, touch, type Item } from "./library"
-import { AVATARS, createProfile, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
+import { AVATARS, createProfile, newProfileId, current, customWallpaper, deleteProfile, getCustom, lastUser, profiles, setCustom, shrinkImage, signIn, updateProfile, type Profile } from "./profiles"
 import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import * as social from "@/lib/social"
+import * as account from "@/lib/account"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
 import { FULL_APPS, epicBridge, markAppOpen, openInBox, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
 type SyncMsg = Extract<ToPhone, { t: "sync" }>
-type KbPurpose = "yt" | "join" | "handle" | "add"
-const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: "Código da box do teu amigo", handle: "Escolhe o teu ID online", add: "ID online do teu amigo" }
+type KbPurpose = "yt" | "join" | "handle" | "add" | "email" | "password"
+const KB_TITLE: Record<KbPurpose, string> = { yt: "Pesquisar no YouTube", join: "Código da box do teu amigo", handle: "Escolhe o teu ID online", add: "ID online do teu amigo", email: "E-mail da conta Pilotbox", password: "Palavra-passe" }
+// no e-mail e na palavra-passe o "ç" dá lugar ao "@"
+const kbRows = (p: KbPurpose) => (p === "email" || p === "password" ? KB_ROWS.map((r) => r.replace("ç", "@")) : KB_ROWS)
 const FR_TABS = ["Amigos", "Pedidos", "Adicionar"] as const
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
 type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "friends" | "epic" | "lobby" | "game" | "end"
-type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite"
+type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online" | "fmenu" | "invite" | "menu"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
 type Video = { id: string; title: string; channel: string; channelId: string; thumb: string; published: string; live: boolean; duration: string; views?: number }
@@ -121,6 +124,7 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
     name: "Utilizadores",
     icon: <Users />,
     rows: [
+      { id: "account", label: "Conta Pilotbox (entrar ou criar)", kind: "action", hint: "O mesmo utilizador em qualquer box" },
       { id: "editUser", label: "Mudar nome e avatar", kind: "action" },
       { id: "switchUser", label: "Mudar de utilizador", kind: "action" },
       { id: "newUser", label: "Adicionar utilizador", kind: "action" },
@@ -343,7 +347,8 @@ export default function TvApp() {
     back: "home" as Screen, // para onde voltar ao fechar a loja/biblioteca/definições
     // utilizadores
     userF: 0,
-    nu: { editId: null as string | null, avatar: 0, name: "", zone: 0 as 0 | 1, key: 11, caps: false },
+    nu: { editId: null as string | null, avatar: 0, name: "", zone: 0 as 0 | 1, key: 11, caps: false, makeAccount: false },
+    menu: { title: "", sub: "", opts: [] as { id: string; label: string }[], f: 0 },
     // início
     tab: 0,
     zone: "row" as "top" | "row" | "hero" | "apps",
@@ -738,7 +743,8 @@ export default function TvApp() {
       return toast(r.error ?? "Erro", "#ff5d5d")
     }
     updateProfile(who.id, { acc: r.id })
-    await social.signInAccount(r.id)
+    account.saveCloud(who.id, { acc: r.id, name: who.name, avatar: who.avatar })
+    await social.signInAccount(who.id, r.id)
     sfx.join()
     toast(`O teu ID online é ${q.trim()}`, "#19e3b1", <Check className="size-[2.2vh]" />)
   }
@@ -913,6 +919,126 @@ export default function TvApp() {
     }
   }
 
+  // ================================================================ conta Pilotbox
+  const menuCb = useRef<((id: string) => void) | null>(null)
+  function openMenu(title: string, sub: string, opts: { id: string; label: string }[], cb: (id: string) => void, withCancel = true) {
+    const u = ui.current
+    u.menu = { title, sub, opts: withCancel ? [...opts, { id: "cancel", label: "Cancelar" }] : opts, f: 0 }
+    menuCb.current = cb
+    u.overlay = "menu"
+    sfx.select()
+    bump()
+  }
+  function navMenu(ps: Press[]) {
+    const u = ui.current
+    const m = u.menu
+    for (const p of ps) {
+      if (p.up || p.down) {
+        m.f = (m.f + (p.down ? 1 : m.opts.length - 1)) % m.opts.length
+        sfx.tick()
+        bump()
+      }
+      if (p.b) {
+        u.overlay = null
+        sfx.back()
+        bump()
+      }
+      if (p.a) menuPick(m.opts[m.f]?.id)
+    }
+  }
+  function menuPick(id?: string) {
+    const u = ui.current
+    u.overlay = null
+    bump()
+    const cb = menuCb.current
+    menuCb.current = null
+    if (id && id !== "cancel") cb?.(id)
+  }
+  /** entra numa conta Pilotbox: num utilizador novo (profileId null) ou neste utilizador */
+  function accountSignIn(profileId: string | null) {
+    ask("email", (email) =>
+      ask("password", async (pw) => {
+        const id = profileId ?? newProfileId()
+        toast("A entrar na conta…", "#4dabff", <Users className="size-[2.2vh]" />)
+        const r = await account.signIn(id, email, pw)
+        if (r.error || !r.uid) {
+          sfx.no()
+          return toast(r.error ?? "Erro", "#ff5d5d")
+        }
+        const d = r.data
+        const same = profiles.get().find((p) => p.uid === r.uid && p.id !== id)
+        if (same && !profileId) {
+          toast(`${same.name} já está nesta box`, "#ffb84d")
+          return pickUser(profiles.get().findIndex((p) => p.id === same.id))
+        }
+        const patch = { uid: r.uid, email: email.trim(), ...(d?.acc ? { acc: d.acc } : {}), ...(d?.wallpaper && d.wallpaper !== "custom" ? { wallpaper: d.wallpaper } : {}) }
+        if (profileId) {
+          updateProfile(profileId, { ...patch, ...(d ? { name: d.name, avatar: d.avatar } : {}) })
+          social.signInAccount(profileId, d?.acc ?? profiles.get().find((p) => p.id === profileId)?.acc ?? null)
+        } else {
+          createProfile(d?.name ?? email.split("@")[0].slice(0, 16), d?.avatar ?? 0, { id, ...patch })
+          pickUser(profiles.get().findIndex((p) => p.id === id))
+        }
+        sfx.join()
+        toast(`Bem-vindo de volta, ${d?.name ?? email}!`, "#19e3b1", <Check className="size-[2.2vh]" />)
+        bump()
+      }),
+    )
+  }
+  /** cria a conta Pilotbox: para um utilizador novo (com nome e avatar) ou para este utilizador */
+  function accountSignUp(profileId: string | null, name: string, avatar: number) {
+    ask("email", (email) =>
+      ask("password", async (pw) => {
+        if (pw.length < 6) {
+          sfx.no()
+          return toast("A palavra-passe tem de ter pelo menos 6 caracteres", "#ffb84d")
+        }
+        const id = profileId ?? newProfileId()
+        const existing = profileId ? profiles.get().find((p) => p.id === profileId) : null
+        toast("A criar a tua conta…", "#4dabff", <Users className="size-[2.2vh]" />)
+        const r = await account.signUp(id, email, pw, { name, avatar, ...(existing?.acc ? { acc: existing.acc } : {}), ...(existing?.wallpaper ? { wallpaper: existing.wallpaper } : {}) })
+        if (r.error || !r.uid) {
+          sfx.no()
+          return toast(r.error ?? "Erro", "#ff5d5d")
+        }
+        if (profileId) updateProfile(profileId, { uid: r.uid, email: email.trim() })
+        else {
+          createProfile(name, avatar, { id, uid: r.uid, email: email.trim() })
+          pickUser(profiles.get().findIndex((p) => p.id === id))
+        }
+        sfx.join()
+        toast(`Conta criada! Entra com ${email.trim()} em qualquer box`, "#19e3b1", <Check className="size-[2.2vh]" />)
+        bump()
+      }),
+    )
+  }
+  function accountReset() {
+    ask("email", async (email) => {
+      const err = await account.resetPassword(email)
+      toast(err ?? `Enviei um e-mail para ${email} para mudares a palavra-passe`, err ? "#ff5d5d" : "#19e3b1")
+    })
+  }
+  function accountMenu() {
+    const who0 = me()
+    if (!who0) return
+    if (who0.uid)
+      return openMenu("Conta Pilotbox", `Entraste como ${who0.email}`, [{ id: "out", label: "Terminar sessão nesta box" }], async () => {
+        await account.signOut(who0.id)
+        updateProfile(who0.id, { uid: undefined, email: undefined })
+        social.signInAccount(who0.id, who0.acc ?? null)
+        toast("Sessão terminada. Este utilizador ficou só nesta box.")
+      })
+    openMenu("Conta Pilotbox", "Com uma conta ficas com o mesmo nome, avatar, ID online e amigos em qualquer box.", [
+      { id: "up", label: "Criar conta para este utilizador" },
+      { id: "in", label: "Entrar numa conta que já tenho" },
+      { id: "reset", label: "Esqueci-me da palavra-passe" },
+    ], (id) => {
+      if (id === "up") accountSignUp(who0.id, who0.name, who0.avatar)
+      if (id === "in") accountSignIn(who0.id)
+      if (id === "reset") accountReset()
+    })
+  }
+
   function removePlayer(id: string) {
     remotes.current.get(id)?.send({ t: "kicked" })
     remotes.current.delete(id)
@@ -1085,6 +1211,7 @@ export default function TvApp() {
         else if (u.overlay === "item") navItemMenu(presses)
         else if (u.overlay === "confirm") navConfirm(presses)
         else if (u.overlay === "fmenu") navFriendMenu(presses)
+        else if (u.overlay === "menu") navMenu(presses)
         else if (u.overlay === "invite") navInvite(presses)
         else if (u.screen === "users") navUsers(presses)
         else if (u.screen === "newuser") navNewUser(presses)
@@ -1195,7 +1322,7 @@ export default function TvApp() {
     if (i >= list.length) return startNewUser(null)
     const p = list[i]
     signIn(p.id)
-    social.signInAccount(p.acc ?? null)
+    social.signInAccount(p.id, p.acc ?? null)
     sfx.select()
     // o primeiro comando da TV passa a ter o nome deste utilizador
     setPlayers((l) => {
@@ -1210,10 +1337,30 @@ export default function TvApp() {
     go("home")
   }
 
-  function startNewUser(editId: string | null) {
+  function startNewUser(editId: string | null, makeAccount = false) {
     const u = ui.current
+    if (!editId && !makeAccount && !u.nu.makeAccount && u.screen !== "newuser") {
+      // como na PS: entrar com a conta, criar uma, ou jogar sem conta
+      return openMenu("Adicionar utilizador", "Com uma conta Pilotbox ficas com o mesmo nome, avatar, ID online e amigos em qualquer box.", [
+        { id: "signin", label: "Entrar com a minha conta Pilotbox" },
+        { id: "signup", label: "Criar conta Pilotbox" },
+        { id: "local", label: "Utilizador sem conta (só nesta box)" },
+        { id: "reset", label: "Esqueci-me da palavra-passe" },
+      ], (id) => {
+        if (id === "signin") return accountSignIn(null)
+        if (id === "signup") return startNewUser(null, true)
+        if (id === "local") return startLocalUser()
+        if (id === "reset") return accountReset()
+      }, true)
+    }
     const ed = editId ? profiles.get().find((p) => p.id === editId) : null
-    u.nu = { editId, avatar: ed ? ed.avatar : profiles.get().length % AVATARS.length, name: ed ? ed.name : "", zone: ed ? 1 : 0, key: 11, caps: false }
+    u.nu = { editId, avatar: ed ? ed.avatar : profiles.get().length % AVATARS.length, name: ed ? ed.name : "", zone: ed ? 1 : 0, key: 11, caps: false, makeAccount }
+    sfx.select()
+    go("newuser")
+  }
+  function startLocalUser() {
+    const u = ui.current
+    u.nu = { editId: null, avatar: profiles.get().length % AVATARS.length, name: "", zone: 0, key: 11, caps: false, makeAccount: false }
     sfx.select()
     go("newuser")
   }
@@ -1225,8 +1372,11 @@ export default function TvApp() {
     sfx.select()
     if (nu.editId) {
       updateProfile(nu.editId, { name, avatar: nu.avatar })
+      account.saveCloud(nu.editId, { name, avatar: nu.avatar })
       toast("Utilizador atualizado", "#19e3b1")
       go("settings")
+    } else if (nu.makeAccount) {
+      accountSignUp(null, name, nu.avatar)
     } else {
       const p = createProfile(name, nu.avatar)
       pickUser(profiles.get().findIndex((x) => x.id === p.id))
@@ -1810,6 +1960,12 @@ export default function TvApp() {
   function ytCmd2(func: string, args: unknown[] = []) {
     frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "*")
   }
+  const kbNext = useRef<((v: string) => void) | null>(null)
+  /** pede um texto (e-mail, palavra-passe…) e continua com ele */
+  function ask(purpose: KbPurpose, then: (v: string) => void) {
+    kbNext.current = then
+    openKeyboard(purpose)
+  }
   function openKeyboard(purpose: KbPurpose = "yt") {
     const u = ui.current
     u.kb = { text: purpose === "yt" ? u.yt.query : "", key: purpose === "join" ? 0 : 11, caps: purpose === "join", purpose }
@@ -1821,14 +1977,23 @@ export default function TvApp() {
   function syncTyping() {
     const on = ui.current.overlay === "keyboard"
     const label = KB_TITLE[ui.current.kb.purpose]
-    for (const [id, r] of remotes.current) if (!boxes.current.has(id)) r.send({ t: "typing", on, text: ui.current.kb.text, label })
+    const shown = ui.current.kb.purpose === "password" ? "•".repeat(ui.current.kb.text.length) : ui.current.kb.text
+    for (const [id, r] of remotes.current) if (!boxes.current.has(id)) r.send({ t: "typing", on, text: shown, label })
   }
   function kbDone() {
     clearKeys()
     const u = ui.current
-    const q = u.kb.text.trim()
+    const raw = u.kb.text
+    const q = raw.trim()
     u.overlay = null
     syncTyping()
+    if (u.kb.purpose === "email" || u.kb.purpose === "password") {
+      const next = kbNext.current
+      kbNext.current = null
+      bump()
+      if (q && next) next(u.kb.purpose === "password" ? raw : q)
+      return
+    }
     if (!q) return bump()
     if (u.kb.purpose === "join") return joinOnline(q)
     if (u.kb.purpose === "handle") return createHandle(q)
@@ -1839,6 +2004,7 @@ export default function TvApp() {
     ytFetch(false)
   }
   function kbCancel() {
+    kbNext.current = null
     clearKeys()
     ui.current.overlay = null
     syncTyping()
@@ -1855,7 +2021,7 @@ export default function TvApp() {
         if (sp === 2) kb.text = kb.text.slice(0, -1)
         if (sp === 3) return kbDone()
       } else if (kb.text.length < 60) {
-        const ch = KB_ROWS[Math.floor(k / 10)][k % 10]
+        const ch = kbRows(kb.purpose)[Math.floor(k / 10)][k % 10]
         kb.text += kb.caps ? ch.toUpperCase() : ch
       }
       sfx.tick()
@@ -2279,6 +2445,9 @@ export default function TvApp() {
     if (row.kind !== "action" || !a) return
     sfx.select()
     switch (row.id) {
+      case "account":
+        accountMenu()
+        break
       case "editUser":
         if (who) startNewUser(who.id)
         break
@@ -2364,12 +2533,13 @@ export default function TvApp() {
       .reduce((t, it) => t + parseSize(it.size), 0)
     const cache = est?.usageDetails?.caches ?? Math.max(0, (est?.usage ?? 0) - local - wp)
     const disk = await window.pilotboxNative?.disk?.().catch(() => undefined)
+    const pc = pcRef.current.reduce((t, g) => t + (g.size ?? 0), 0)
     setStorage({
-      used: games + cache + local + wp,
+      used: games + cache + local + wp + pc,
       quota: est?.quota ?? 0,
       disk,
       parts: [
-        { label: "Jogos", bytes: games, color: "#19e3b1" },
+        { label: "Jogos", bytes: games + pc, color: "#19e3b1" },
         { label: "Imagens de fundo", bytes: wp, color: "#c77dff" },
         { label: "Utilizadores e definições", bytes: local, color: "#4dabff" },
         { label: "Ficheiros temporários", bytes: cache, color: "#ffb84d" },
@@ -2856,6 +3026,23 @@ export default function TvApp() {
         </div>
       )}
 
+      {u.overlay === "menu" && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-black/75 backdrop-blur-md" onClick={() => menuPick()}>
+          <div className="w-[min(90vw,64vh)] rounded-[2.4vh] bg-[#16171f] p-[3.2vh]" onClick={(e) => e.stopPropagation()}>
+            <p className="text-[2.8vh] font-extrabold">{u.menu.title}</p>
+            {u.menu.sub && <p className="mb-[2.4vh] mt-[0.8vh] text-[1.8vh] text-white/60">{u.menu.sub}</p>}
+            {u.menu.opts.map((o, i) => (
+              <button key={o.id} onClick={() => menuPick(o.id)} className={`mb-[1vh] block w-full rounded-[1.4vh] px-[2vh] py-[1.5vh] text-left text-[2.1vh] font-bold ${u.menu.f === i ? "bg-white text-black" : "bg-white/5"}`}>
+                {o.label}
+              </button>
+            ))}
+            <div className="mt-[1.6vh]">
+              <Hints items={[["a", "Escolher"], ["b", "Voltar"]]} />
+            </div>
+          </div>
+        </div>
+      )}
+
       {u.overlay === "fmenu" &&
         (() => {
           const f = fl.find((x) => x.id === u.fmenu.id)
@@ -2947,11 +3134,11 @@ export default function TvApp() {
             {(u.kb.purpose === "handle" || u.kb.purpose === "add") && <p className="-mt-[1vh] mb-[2vh] text-[1.8vh] text-white/55">3 a 16 letras, números ou _ · é assim que os amigos te encontram</p>}
             <div className="mb-[2.4vh] flex h-[8vh] w-[80vh] items-center rounded-[1.6vh] bg-white/10 px-[2.4vh] text-[3.4vh] font-bold">
               {u.kb.purpose === "join" ? <Globe className="mr-[1vh] size-[3.4vh]" /> : u.kb.purpose === "yt" ? "🔍\u00a0" : <Users className="mr-[1vh] size-[3.4vh]" />}
-              {u.kb.text ? (u.kb.purpose === "join" ? u.kb.text.toUpperCase() : u.kb.text) : <span className="text-white/35">{u.kb.purpose === "join" ? "Ex.: AB12C" : u.kb.purpose === "yt" ? "Escreve aqui…" : "ex.: helder_gaia"}</span>}
+              {u.kb.text ? (u.kb.purpose === "join" ? u.kb.text.toUpperCase() : u.kb.purpose === "password" ? "•".repeat(u.kb.text.length) : u.kb.text) : <span className="text-white/35">{u.kb.purpose === "join" ? "Ex.: AB12C" : u.kb.purpose === "yt" ? "Escreve aqui…" : u.kb.purpose === "email" ? "o.teu@email.com" : u.kb.purpose === "password" ? "pelo menos 6 caracteres" : "ex.: helder_gaia"}</span>}
               <span className="ml-[0.3vh] h-[4.6vh] w-[0.4vh] animate-pulse bg-mint" />
             </div>
             <div className="rounded-[2vh] bg-white/[.06] p-[1.6vh]">
-              {KB_ROWS.map((r, ri) => (
+              {kbRows(u.kb.purpose).map((r, ri) => (
                 <div key={r} className="mb-[0.8vh] flex gap-[0.8vh]">
                   {[...r].map((ch, ci) => {
                     const k = ri * 10 + ci
@@ -2973,7 +3160,7 @@ export default function TvApp() {
                 </div>
               ))}
               <div className="flex gap-[0.8vh]">
-                {["Aa", "Espaço", "Apagar", u.kb.purpose === "join" ? "Entrar" : u.kb.purpose === "handle" ? "Criar" : u.kb.purpose === "add" ? "Enviar" : "Pesquisar"].map((s2, i) => (
+                {["Aa", "Espaço", "Apagar", u.kb.purpose === "join" ? "Entrar" : u.kb.purpose === "handle" ? "Criar" : u.kb.purpose === "add" ? "Enviar" : u.kb.purpose === "email" || u.kb.purpose === "password" ? "Seguinte" : "Pesquisar"].map((s2, i) => (
                   <button
                     key={s2}
                     onClick={() => {
@@ -2992,7 +3179,7 @@ export default function TvApp() {
               </div>
             </div>
             <div className="mt-[2.4vh]">
-              <Hints items={[["a", "Escrever"], ["c", "Apagar"], ["d", "Espaço"], ["start", "Pesquisar"], ["b", "Cancelar"]]} />
+              <Hints items={[["a", "Escrever"], ["c", "Apagar"], ["d", "Espaço"], ["start", u.kb.purpose === "email" || u.kb.purpose === "password" ? "Seguinte" : "Pesquisar"], ["b", "Cancelar"]]} />
             </div>
             <p className="mt-[1.2vh] flex items-center gap-[1vh] text-[1.7vh] text-white/55">
               <Smartphone className="size-[2vh]" /> Mais rápido: escreve no telemóvel que está ligado como comando.
@@ -3113,7 +3300,7 @@ export default function TvApp() {
       <div className="fixed inset-0 overflow-hidden bg-[#07080c] text-white">
         <div className="pointer-events-none absolute inset-0 bg-cover bg-center opacity-40" style={{ backgroundImage: "url(/wallpapers/aurora.svg)" }} />
         <div className="relative flex h-full flex-col items-center justify-center">
-          <p className="mb-[3vh] text-[3.6vh] font-extrabold">{nu.editId ? "Editar utilizador" : "Novo utilizador"}</p>
+          <p className="mb-[3vh] text-[3.6vh] font-extrabold">{nu.editId ? "Editar utilizador" : nu.makeAccount ? "Criar conta Pilotbox · nome e avatar" : "Novo utilizador"}</p>
           <div className={`mb-[3vh] flex items-center gap-[2vh] rounded-full p-[1vh] ${nu.zone === 0 ? "bg-white/10 ring-[0.4vh] ring-white" : ""}`}>
             <span className="px-[1vh] text-[3vh] text-white/50">◀</span>
             {[-2, -1, 0, 1, 2].map((d) => {
@@ -3652,6 +3839,21 @@ export default function TvApp() {
                     ))}
                   </div>
                   {storage.disk && <p className="mt-[1.4vh] text-[1.6vh] text-white/50">A Pilotbox ocupa {fmtBytes(storage.used)} deste espaço.</p>}
+                  {pcGames.some((g) => g.size) && (
+                    <div className="mt-[1.8vh] border-t border-white/10 pt-[1.4vh]">
+                      <p className="mb-[0.8vh] text-[1.8vh] font-bold text-white/80">Jogos instalados</p>
+                      {[...pcGames]
+                        .filter((g) => g.size)
+                        .sort((a, b) => (b.size ?? 0) - (a.size ?? 0))
+                        .slice(0, 8)
+                        .map((g) => (
+                          <div key={g.id} className="flex items-center gap-[1vh] py-[0.4vh] text-[1.8vh]">
+                            <span className="truncate">{g.title}</span>
+                            <span className="ml-auto font-semibold tabular-nums text-white/60">{fmtBytes(g.size ?? 0)}</span>
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </>
               )}
             </div>

@@ -66,6 +66,13 @@ service cloud.firestore {
       }
     }
 
+    // conta Pilotbox: nome, avatar, fundo e ID online (só o próprio lê e escreve)
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'avatar', 'wallpaper', 'acc', 'at']);
+    }
+
     // quem está online (só o dono escreve; quem tem conta pode ver)
     match /presence/{acc} {
       allow get: if signedIn();

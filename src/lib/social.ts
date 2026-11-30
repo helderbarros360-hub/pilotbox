@@ -1,7 +1,7 @@
 // Amigos da Pilotbox (como a PSN): ID online, pedidos de amizade, quem está online e a jogar o quê, convites.
 // Guardado no Firebase. Cada aparelho tem uma conta anónima; cada utilizador da box tem o seu ID online.
 import { createStore } from "@/lib/mini-store"
-import { fbReady } from "@/lib/fb"
+import { userFor } from "@/lib/account"
 
 export type Account = { id: string; name: string; avatar: number }
 export type Presence = { state: "online" | "offline"; at: number; game?: string | null; gameTitle?: string | null; box?: string | null; joinable?: boolean }
@@ -24,10 +24,10 @@ export function lastSeen(p?: Presence) {
   return `Visto há ${Math.round(d / 86400)} dias`
 }
 
-type FB = NonNullable<Awaited<ReturnType<typeof fbReady>>>
-type Auth = typeof import("firebase/auth")
+type FB = { db: import("firebase/firestore").Firestore; f: typeof import("firebase/firestore") }
 let fb: FB | null = null
 let uid = ""
+let profileKey = ""
 let unsubs: (() => void)[] = []
 let presenceTimer = 0 as ReturnType<typeof setInterval> | 0
 let current: Presence = { state: "online", at: 0 }
@@ -36,19 +36,16 @@ export const onFriendRequest = (cb: (f: Friend) => void) => listeners.request.pu
 export const onInvite = (cb: (i: Invite) => void) => listeners.invite.push(cb)
 export const onAccepted = (cb: (f: Friend) => void) => listeners.accepted.push(cb)
 
-/** liga ao Firebase com uma conta anónima deste aparelho */
+/** liga ao Firebase com a conta deste utilizador da box (conta Pilotbox, ou anónima se não tiver) */
 async function boot(): Promise<boolean> {
   if (fb && uid) return true
+  if (!profileKey) return false
   socialState.set("starting")
   try {
-    fb = await fbReady()
-    if (!fb) throw new Error("sem firebase")
-    const a: Auth = await import("firebase/auth")
-    const { getApp } = await import("firebase/app")
-    const auth = a.getAuth(getApp())
-    await a.setPersistence(auth, a.browserLocalPersistence).catch(() => {})
-    const user = auth.currentUser ?? (await new Promise<import("firebase/auth").User | null>((res) => a.onAuthStateChanged(auth, (u) => res(u))))
-    uid = (user ?? (await a.signInAnonymously(auth)).user).uid
+    const r = await userFor(profileKey)
+    if (!r) throw new Error("sem firebase")
+    fb = { db: r.c.db, f: r.c.f }
+    uid = r.user.uid
     socialState.set("ready")
     return true
   } catch (e) {
@@ -62,7 +59,13 @@ const HANDLE = /^[a-z0-9_]{3,16}$/
 export const handleOk = (h: string) => HANDLE.test(h.trim().toLowerCase())
 
 /** entra com o ID online deste utilizador da box (ou nenhum) e começa a ouvir amigos e convites */
-export async function signInAccount(accId: string | null) {
+export async function signInAccount(profileId: string, accId: string | null) {
+  if (profileId !== profileKey) {
+    // outro utilizador da box: outra sessão
+    profileKey = profileId
+    fb = null
+    uid = ""
+  }
   for (const u of unsubs) u()
   unsubs = []
   friends.set([])
