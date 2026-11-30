@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
-import { Bluetooth, Cable, Check, Cloud, Download, Gamepad2, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
-import { BUTTONS, EMPTY_PAD, TvHost, clearKeys, isLocal, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
-import type { Football } from "./football"
+import { Bluetooth, Cable, Check, Cloud, Download, Gamepad2, Globe, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { BUTTONS, EMPTY_PAD, PhoneLink, TvHost, clearKeys, fixPad, isLocal, type OnlinePlayer, type ToPhone, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
+import type { Football, Snap } from "./football"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
 import { sfx } from "./sfx"
 import { resetSettings, setSetting, settings, type ConsoleSettings } from "./settings"
@@ -16,10 +16,11 @@ import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/l
 import { FULL_APPS, isNativeApp, onFullAppClosed, openBluetoothSettings, openFullApp, quitApp } from "@/lib/native"
 
 // ============================================================================ tipos
-type Kind = "phone" | "pad" | "keys"
+type Kind = "phone" | "pad" | "keys" | "online"
+type SyncMsg = Extract<ToPhone, { t: "sync" }>
 type Player = { id: string; name: string; slot: number; color: string; team: 0 | 1; kind: Kind; label: string; ms?: number }
-type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "lobby" | "game" | "end"
-type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard"
+type Screen = "boot" | "users" | "newuser" | "home" | "store" | "library" | "settings" | "app" | "youtube" | "guest" | "lobby" | "game" | "end"
+type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboard" | "online"
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
 type Video = { id: string; title: string; channel: string; channelId: string; thumb: string; published: string; live: boolean; duration: string; views?: number }
@@ -255,7 +256,7 @@ export default function TvApp() {
     // YouTube
     yt: { tab: 1, zone: "grid" as "tabs" | "grid" | "player", f: 0, items: [] as Video[], next: "", loading: false, error: "", query: "", title: "", playing: null as Video | null, full: false, time: 0, paused: false },
     // teclado no ecrã (pesquisas)
-    kb: { text: "", key: 11, caps: false },
+    kb: { text: "", key: 11, caps: false, purpose: "yt" as "yt" | "join" },
     // definições
     se: { sec: 0, zone: "secs" as "secs" | "rows", row: 0, kick: 0 },
     // sobreposições
@@ -278,12 +279,34 @@ export default function TvApp() {
   const game = useRef<Football | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
+  // ---- modo online
+  // anfitrião: boxes de amigos ligadas a esta box
+  const boxes = useRef(new Map<string, string>())
+  const kicksN = useRef(0)
+  const gidRef = useRef(0)
+  const lastSync = useRef(0)
+  // convidado: ligação à box do amigo
+  const online = useRef({
+    link: null as PhoneLink | null,
+    code: "",
+    state: "idle" as "idle" | "connecting" | "open" | "error",
+    err: "",
+    sync: null as SyncMsg | null,
+    game: null as Football | null,
+    gid: -1,
+    kicks: 0,
+    sig: "",
+    pressed: new Map<string, Set<Btn>>(),
+    lastSend: 0,
+    timer: 0 as ReturnType<typeof setTimeout> | 0,
+  })
 
   const joinUrl = `${location.origin}/c/${host.code}${isLocal() ? "?local=1" : ""}`
   const me = (): Profile | null => profiles.get().find((p) => p.id === current.get()) ?? null
 
   const go = (s: Screen) => {
     const u = ui.current
+    if (u.screen === "guest" && s !== "guest") leaveOnline()
     u.screen = s
     u.overlay = null
     u.saver = false
@@ -312,9 +335,32 @@ export default function TvApp() {
     QRCode.toDataURL(joinUrl, { margin: 1, width: 420, color: { dark: "#0a0b10", light: "#ffffff" } }).then(setQr)
     host.onJoin = (r) => {
       remotes.current.set(r.id, r)
+      // a box de um amigo (modo online) não é um jogador: traz os jogadores dela
+      if (r.name.startsWith("box:")) {
+        if (r.via === "relay") {
+          r.send({ t: "full" })
+          return
+        }
+        const nm = r.name.slice(4) || "um amigo"
+        boxes.current.set(r.id, nm)
+        sfx.join()
+        toast(`A box de ${nm} juntou-se online`, "#4dabff", <Globe className="size-[2.2vh]" />)
+        bump()
+        return
+      }
       addPlayer(r.id, r.name, "phone", "Telemóvel")
     }
     host.onLeave = (id) => {
+      if (boxes.current.has(id)) {
+        const nm = boxes.current.get(id)
+        boxes.current.delete(id)
+        remotes.current.delete(id)
+        for (const k of [...pads.current.keys()]) if (k.startsWith(`${id}/`)) pads.current.delete(k)
+        setPlayers((l) => l.filter((x) => !x.id.startsWith(`${id}/`)))
+        toast(`A box de ${nm} saiu`, "#4dabff", <Globe className="size-[2.2vh]" />)
+        bump()
+        return
+      }
       remotes.current.delete(id)
       pads.current.delete(id)
       const p = playersRef.current.find((x) => x.id === id)
@@ -334,6 +380,7 @@ export default function TvApp() {
       else if (m.t === "ping") remotes.current.get(id)?.send({ t: "pong", at: m.at })
       else if (m.t === "lat") setPlayers((l) => l.map((p) => (p.id === id ? { ...p, ms: m.ms } : p)))
       else if (m.t === "img") gotImagePart(id, m)
+      else if (m.t === "rpads" && boxes.current.has(id)) gotRemotePads(id, m.list)
       else if (m.t === "text" && ui.current.overlay === "keyboard") {
         ui.current.kb.text = m.v.slice(0, 60)
         if (m.done) kbDone()
@@ -404,13 +451,168 @@ export default function TvApp() {
       const t1 = l.filter((p) => p.team === 1).length
       // o primeiro comando ligado à TV fica com o nome do utilizador
       const who = me()
-      const nm = kind !== "phone" && who && !l.some((p) => p.kind !== "phone") ? who.name : name
+      const local = (k: Kind) => k === "pad" || k === "keys"
+      const nm = local(kind) && who && !l.some((p) => local(p.kind)) ? who.name : name
       const p: Player = { id, name: nm.slice(0, 14) || `Jogador ${slot + 1}`, slot, color: COLORS[slot], team: t0 <= t1 ? 0 : 1, kind, label }
       sfx.join()
-      const icon = kind === "phone" ? <Smartphone className="size-[2.2vh]" /> : kind === "pad" ? <Gamepad2 className="size-[2.2vh]" /> : <Keyboard className="size-[2.2vh]" />
-      setTimeout(() => toast(`${kind === "phone" ? p.name : label} ligado · Jogador ${slot + 1}`, p.color, icon), 0)
+      const icon = kind === "phone" ? <Smartphone className="size-[2.2vh]" /> : kind === "pad" ? <Gamepad2 className="size-[2.2vh]" /> : kind === "online" ? <Globe className="size-[2.2vh]" /> : <Keyboard className="size-[2.2vh]" />
+      setTimeout(() => toast(kind === "online" ? `${p.name} (online) · Jogador ${slot + 1}` : `${kind === "phone" ? p.name : label} ligado · Jogador ${slot + 1}`, p.color, icon), 0)
       return [...l, p]
     })
+  }
+
+  // ================================================================ modo online (anfitrião)
+  function gotRemotePads(boxId: string, list: { lid: string; name: string; p: Pad }[]) {
+    const boxName = boxes.current.get(boxId) ?? "amigo"
+    const seen = new Set<string>()
+    for (const e of list.slice(0, 8)) {
+      const vid = `${boxId}/${e.lid}`
+      seen.add(vid)
+      const p = fixPad(e.p)
+      const old = pads.current.get(vid)
+      if (old) {
+        const l = latch.current.get(vid) ?? new Set<Btn>()
+        for (const k of BUTTONS) if (p[k] && !old[k]) l.add(k)
+        latch.current.set(vid, l)
+      }
+      pads.current.set(vid, p)
+      if (!playersRef.current.some((x) => x.id === vid)) addPlayer(vid, e.name, "online", `Online · ${boxName}`)
+    }
+    const gone = playersRef.current.filter((x) => x.id.startsWith(`${boxId}/`) && !seen.has(x.id))
+    if (gone.length) setPlayers((l) => l.filter((x) => !gone.some((g) => g.id === x.id)))
+  }
+  function broadcastSync(now: number) {
+    if (!boxes.current.size || now - lastSync.current < 33) return
+    lastSync.current = now
+    const sc = ui.current.screen
+    const mode: SyncMsg["mode"] = sc === "lobby" ? "lobby" : sc === "game" ? "game" : sc === "end" ? "end" : "menu"
+    const msg: SyncMsg = {
+      t: "sync",
+      mode,
+      host: me()?.name ?? "Amigo",
+      minutes: settings.get().minutes,
+      gid: gidRef.current,
+      kicks: kicksN.current,
+      players: playersRef.current.map((p): OnlinePlayer => ({ id: p.id, name: p.name, team: p.team, color: p.color, slot: p.slot, label: p.label })),
+      s: (mode === "game" || mode === "end") && game.current ? game.current.snapshot() : undefined,
+    }
+    for (const id of boxes.current.keys()) remotes.current.get(id)?.send(msg)
+  }
+
+  // ================================================================ modo online (convidado)
+  function joinOnline(raw: string) {
+    const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, "")
+    if (code.length !== 5) {
+      toast("O código tem 5 letras/números", "#ffb84d")
+      return sfx.no()
+    }
+    if (code === host.code) {
+      toast("Esse é o código desta box. Escreve o da box do teu amigo.", "#ffb84d")
+      return sfx.no()
+    }
+    leaveOnline()
+    const on = online.current
+    const link = new PhoneLink(code, `box:${me()?.name ?? "Amigo"}`)
+    Object.assign(on, { link, code, state: "connecting", err: "", sync: null, game: null, gid: -1, kicks: 0, sig: "" })
+    link.onState = (st) => {
+      if (on.link !== link) return
+      if (st === "open" && link.via === "relay") return onlineFail("As duas casas não conseguem ligar-se diretamente (a rede de uma delas bloqueia). Tenta noutra rede Wi-Fi.")
+      if (st === "error") return onlineFail("Não encontrei essa box. Confirma o código que aparece na TV do teu amigo.")
+      if (st === "closed" && on.state !== "error") return onlineFail("A ligação à box do teu amigo terminou.")
+      on.state = st === "open" ? "open" : on.state
+      bump()
+    }
+    link.onMsg = (m) => {
+      if (on.link !== link) return
+      if (m.t === "sync") onSync(m)
+      if (m.t === "full") onlineFail("A box do teu amigo já está cheia (8 jogadores).")
+    }
+    link.connect().catch(() => onlineFail("Não consegui ligar. Verifica a internet."))
+    on.timer = setTimeout(() => {
+      if (on.link === link && !on.sync) onlineFail("A box do teu amigo não respondeu. Confirma o código e que ela está ligada.")
+    }, 15000)
+    sfx.select()
+    go("guest")
+  }
+  function onlineFail(err: string) {
+    const on = online.current
+    on.link?.close()
+    on.link = null
+    on.state = "error"
+    on.err = err
+    sfx.no()
+    bump()
+  }
+  function leaveOnline() {
+    const on = online.current
+    if (on.timer) clearTimeout(on.timer)
+    on.link?.close()
+    Object.assign(on, { link: null, state: "idle", err: "", sync: null, game: null, gid: -1, sig: "" })
+  }
+  let footballMod: typeof import("./football") | null = null
+  async function onSync(m: SyncMsg) {
+    const on = online.current
+    const prev = on.sync
+    on.sync = m
+    on.state = "open"
+    if ((m.mode === "game" || m.mode === "end") && m.s) {
+      if (!on.game || on.gid !== m.gid) {
+        footballMod ??= await import("./football")
+        on.game = new footballMod.Football(
+          m.players.map((p) => ({ id: p.id, name: p.name, team: p.team, color: p.color })),
+          m.minutes,
+        )
+        on.gid = m.gid
+        on.kicks = m.kicks
+      }
+      const before = on.game.phase
+      const scoreBefore = on.game.score.join()
+      on.game.apply(m.s as Snap)
+      if (m.kicks > on.kicks) sfx.kick()
+      on.kicks = m.kicks
+      if (on.game.score.join() !== scoreBefore) sfx.goal()
+      if (before !== "play" && on.game.phase === "play") sfx.whistle()
+    }
+    if (prev?.mode === "game" && m.mode === "end") sfx.whistle()
+    const sig = `${m.mode}|${m.host}|${m.players.map((p) => p.id + p.team + p.name).join(",")}`
+    if (sig !== on.sig) {
+      on.sig = sig
+      bump()
+    }
+  }
+  /** envia os comandos desta box para a do amigo (inclui toques rápidos entre envios) */
+  function sendRemotePads(now: number) {
+    const on = online.current
+    if (!on.link || on.state !== "open") return
+    for (const p of playersRef.current) {
+      const cur = pads.current.get(p.id)
+      if (!cur) continue
+      const set = on.pressed.get(p.id) ?? new Set<Btn>()
+      for (const k of BUTTONS) if (cur[k]) set.add(k)
+      on.pressed.set(p.id, set)
+    }
+    if (now - on.lastSend < 33) return
+    on.lastSend = now
+    const list = playersRef.current.map((p) => {
+      const cur = dz(pads.current.get(p.id) ?? EMPTY_PAD)
+      const set = on.pressed.get(p.id)
+      const out: Pad = { ...cur }
+      if (set) for (const k of set) out[k] = true
+      return { lid: p.id.replace(/\//g, "_"), name: p.name, p: out }
+    })
+    on.pressed.clear()
+    on.link.send({ t: "rpads", list })
+  }
+  function navGuest(ps: Press[]) {
+    const on = online.current
+    const mode = on.sync?.mode
+    for (const p of ps) {
+      if (p.b && (on.state !== "open" || mode !== "game")) {
+        sfx.back()
+        leaveOnline()
+        go("lobby")
+      }
+    }
   }
 
   function removePlayer(id: string) {
@@ -528,6 +730,7 @@ export default function TvApp() {
           bump()
         } else runGame(dt)
         drawGame(now)
+        broadcastSync(now)
       } else {
         // botão Pilotbox: centro de controlo, em qualquer menu
         const homeBtn = presses.find((p) => p.home)
@@ -552,9 +755,17 @@ export default function TvApp() {
         else if (u.screen === "settings") navSettings(presses)
         else if (u.screen === "app") navApp(presses)
         else if (u.screen === "youtube") navYouTube(presses)
+        else if (u.screen === "guest") navGuest(presses)
+        else if (u.overlay === "online") navOnlineMenu(presses)
         else if (u.screen === "lobby") navLobby(presses)
         else if (u.screen === "end") navEnd(presses)
-        if (settings.get().saver && u.screen !== "boot" && Date.now() - u.lastInput > SAVER_AFTER && !u.saver) {
+        broadcastSync(now)
+        if (u.screen === "guest") {
+          sendRemotePads(now)
+          const og = online.current
+          if (og.sync && (og.sync.mode === "game" || og.sync.mode === "end") && og.game) drawGame(now, og.game)
+        }
+        if (settings.get().saver && u.screen !== "boot" && u.screen !== "guest" && Date.now() - u.lastInput > SAVER_AFTER && !u.saver) {
           u.saver = true
           bump()
         }
@@ -952,9 +1163,9 @@ export default function TvApp() {
   function ytCmd2(func: string, args: unknown[] = []) {
     frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "*")
   }
-  function openKeyboard() {
+  function openKeyboard(purpose: "yt" | "join" = "yt") {
     const u = ui.current
-    u.kb = { text: u.yt.query, key: 11, caps: false }
+    u.kb = { text: purpose === "yt" ? u.yt.query : "", key: purpose === "join" ? 0 : 11, caps: purpose === "join", purpose }
     u.overlay = "keyboard"
     sfx.select()
     syncTyping()
@@ -962,7 +1173,8 @@ export default function TvApp() {
   }
   function syncTyping() {
     const on = ui.current.overlay === "keyboard"
-    for (const r of remotes.current.values()) r.send({ t: "typing", on, text: ui.current.kb.text, label: "Pesquisar no YouTube" })
+    const label = ui.current.kb.purpose === "join" ? "Código da box do teu amigo" : "Pesquisar no YouTube"
+    for (const [id, r] of remotes.current) if (!boxes.current.has(id)) r.send({ t: "typing", on, text: ui.current.kb.text, label })
   }
   function kbDone() {
     clearKeys()
@@ -971,6 +1183,7 @@ export default function TvApp() {
     u.overlay = null
     syncTyping()
     if (!q) return bump()
+    if (u.kb.purpose === "join") return joinOnline(q)
     u.yt = { ...u.yt, tab: 0, query: q, title: `Resultados: ${q}`, zone: "grid", f: 0, items: [], next: "" }
     sfx.select()
     bump()
@@ -1654,11 +1867,25 @@ export default function TvApp() {
         setPlayers((l) => l.map((x) => (x.id === p.id ? { ...x, team: p.left ? 0 : 1 } : x)))
       }
       if (p.c) open("pair")
+      if (p.d) {
+        sfx.select()
+        open("online")
+      }
       if (p.b) {
         sfx.back()
         go("home")
       }
       if (p.a || p.start) startGame()
+    }
+  }
+  function navOnlineMenu(ps: Press[]) {
+    for (const p of ps) {
+      if (p.a) openKeyboard("join")
+      if (p.b || p.d) {
+        ui.current.overlay = null
+        sfx.back()
+        bump()
+      }
     }
   }
   function navEnd(ps: Press[]) {
@@ -1706,6 +1933,7 @@ export default function TvApp() {
     ui.current.busy = true
     const { Football } = await import("./football")
     ui.current.busy = false
+    gidRef.current++
     game.current = new Football(
       list.map((p) => ({ id: p.id, name: p.name, team: p.team, color: p.color })),
       settings.get().minutes,
@@ -1724,6 +1952,7 @@ export default function TvApp() {
     const ev = g.update(dt, framePads)
     const vib = settings.get().vibrate
     if (ev.kick) {
+      kicksN.current++
       sfx.kick()
       if (vib) remotes.current.get(ev.kick)?.send({ t: "buzz", ms: 25 })
     }
@@ -1738,8 +1967,8 @@ export default function TvApp() {
     }
   }
 
-  function drawGame(now: number) {
-    const g = game.current
+  function drawGame(now: number, which?: Football | null) {
+    const g = which ?? game.current
     const c = canvas.current
     if (!g || !c) return
     const dpr = window.devicePixelRatio || 1
@@ -1824,7 +2053,7 @@ export default function TvApp() {
       <span className="flex items-center gap-[0.6vh]" title="Comandos ligados">
         {players.map((p) => (
           <span key={p.id} className="grid size-[3.4vh] place-items-center rounded-full text-black" style={{ background: p.color }} title={`${p.name} · ${p.label}`}>
-            {p.kind === "phone" ? <Smartphone className="size-[1.9vh]" /> : p.kind === "pad" ? <Gamepad2 className="size-[1.9vh]" /> : <Keyboard className="size-[1.9vh]" />}
+            {p.kind === "phone" ? <Smartphone className="size-[1.9vh]" /> : p.kind === "pad" ? <Gamepad2 className="size-[1.9vh]" /> : p.kind === "online" ? <Globe className="size-[1.9vh]" /> : <Keyboard className="size-[1.9vh]" />}
           </span>
         ))}
       </span>
@@ -1966,12 +2195,38 @@ export default function TvApp() {
         </div>
       )}
 
+      {u.overlay === "online" && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-black/75 backdrop-blur-md" onClick={() => open(null)}>
+          <div className="grid w-[min(92vw,140vh)] grid-cols-2 gap-[3vh] rounded-[3vh] bg-[#14151d] p-[4vh]" onClick={(e) => e.stopPropagation()}>
+            <p className="col-span-2 flex items-center gap-[1.2vh] text-[3.2vh] font-extrabold">
+              <Globe className="size-[3.6vh] text-[#4dabff]" /> Jogar online
+            </p>
+            <div className="rounded-[2vh] bg-white/[.05] p-[3vh]">
+              <p className="text-[2.2vh] font-bold">Convidar um amigo</p>
+              <p className="mt-[1vh] text-[1.8vh] text-white/60">Diz-lhe este código. Na box dele, ele abre o Futebol, carrega em △ e escreve-o.</p>
+              <p className="mt-[2vh] font-logo text-[7vh] tracking-[.18em] text-mint">{host.code}</p>
+              <p className="text-[1.6vh] text-white/45">{boxes.current.size ? `Ligado: ${[...boxes.current.values()].join(", ")}` : "Ainda ninguém se ligou"}</p>
+            </div>
+            <button onClick={() => openKeyboard("join")} className="rounded-[2vh] bg-white p-[3vh] text-left text-black ring-[0.5vh] ring-white/30">
+              <p className="text-[2.2vh] font-extrabold">Entrar na box de um amigo</p>
+              <p className="mt-[1vh] text-[1.8vh] text-black/60">Escreve o código que aparece na TV dele. Os teus comandos passam a jogar no jogo dele.</p>
+              <p className="mt-[2vh] inline-flex items-center gap-[1vh] rounded-full bg-black px-[2.4vh] py-[1.2vh] text-[2vh] font-bold text-white">
+                <G k="a" /> Escrever código
+              </p>
+            </button>
+            <div className="col-span-2">
+              <Hints items={[["a", "Entrar na box de um amigo"], ["b", "Fechar"]]} />
+            </div>
+          </div>
+        </div>
+      )}
       {u.overlay === "keyboard" && (
         <div className="fixed inset-0 z-40 grid place-items-center bg-black/80 backdrop-blur-md">
           <div className="flex flex-col items-center">
-            <p className="mb-[2vh] text-[3vh] font-extrabold">Pesquisar no YouTube</p>
+            <p className="mb-[2vh] text-[3vh] font-extrabold">{u.kb.purpose === "join" ? "Código da box do teu amigo" : "Pesquisar no YouTube"}</p>
             <div className="mb-[2.4vh] flex h-[8vh] w-[80vh] items-center rounded-[1.6vh] bg-white/10 px-[2.4vh] text-[3.4vh] font-bold">
-              🔍&nbsp;{u.kb.text || <span className="text-white/35">Escreve aqui…</span>}
+              {u.kb.purpose === "join" ? <Globe className="mr-[1vh] size-[3.4vh]" /> : "🔍\u00a0"}
+              {u.kb.text ? (u.kb.purpose === "join" ? u.kb.text.toUpperCase() : u.kb.text) : <span className="text-white/35">{u.kb.purpose === "join" ? "Ex.: AB12C" : "Escreve aqui…"}</span>}
               <span className="ml-[0.3vh] h-[4.6vh] w-[0.4vh] animate-pulse bg-mint" />
             </div>
             <div className="rounded-[2vh] bg-white/[.06] p-[1.6vh]">
@@ -1997,7 +2252,7 @@ export default function TvApp() {
                 </div>
               ))}
               <div className="flex gap-[0.8vh]">
-                {["Aa", "Espaço", "Apagar", "Pesquisar"].map((s2, i) => (
+                {["Aa", "Espaço", "Apagar", u.kb.purpose === "join" ? "Entrar" : "Pesquisar"].map((s2, i) => (
                   <button
                     key={s2}
                     onClick={() => {
@@ -2847,41 +3102,124 @@ export default function TvApp() {
     }
   }
 
+  function teamsView(list: { id: string; name: string; team: 0 | 1; color: string; slot: number; label: string }[], mine?: (id: string) => boolean) {
+    return (
+      <div className="grid grid-cols-2 gap-[3vh]">
+        {([0, 1] as const).map((tm) => (
+          <div key={tm} className="min-h-[36vh] rounded-[2.4vh] p-[2.4vh] backdrop-blur" style={{ background: `${TEAM_COLORS[tm]}22`, border: `0.3vh solid ${TEAM_COLORS[tm]}` }}>
+            <p className="mb-[2vh] text-[3vh] font-extrabold" style={{ color: TEAM_COLORS[tm] }}>
+              {TEAM_NAMES[tm]}
+            </p>
+            <div className="space-y-[1.2vh]">
+              {list
+                .filter((p) => p.team === tm)
+                .map((p) => (
+                  <div key={p.id} className={`flex items-center gap-[1.4vh] rounded-[1.4vh] px-[1.4vh] py-[1vh] text-[2.2vh] font-semibold ${mine?.(p.id) ? "bg-white/15 ring-[0.3vh] ring-white/40" : "bg-black/35"}`}>
+                    <span className="grid size-[4vh] place-items-center rounded-full font-black text-black" style={{ background: p.color }}>
+                      {p.slot + 1}
+                    </span>
+                    {p.name}
+                    {mine?.(p.id) && <span className="text-[1.6vh] text-mint">(daqui)</span>}
+                    <span className="ml-auto flex items-center gap-[0.6vh] text-[1.6vh] text-white/45">
+                      {p.label.startsWith("Online") && <Globe className="size-[1.8vh]" />}
+                      {p.label}
+                    </span>
+                  </div>
+                ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    )
+  }
+
   if (u.screen === "lobby") {
     header = <span className="text-[2.8vh] font-extrabold">⚽ Futebol</span>
     content = (
       <>
         <p className="mb-[3vh] text-[4vh] font-extrabold">Escolham as equipas</p>
-        <div className="grid grid-cols-2 gap-[3vh]">
-          {([0, 1] as const).map((tm) => (
-            <div key={tm} className="min-h-[40vh] rounded-[2.4vh] p-[2.4vh] backdrop-blur" style={{ background: `${TEAM_COLORS[tm]}22`, border: `0.3vh solid ${TEAM_COLORS[tm]}` }}>
-              <p className="mb-[2vh] text-[3vh] font-extrabold" style={{ color: TEAM_COLORS[tm] }}>
-                {TEAM_NAMES[tm]}
-              </p>
-              <div className="space-y-[1.2vh]">
-                {players
-                  .filter((p) => p.team === tm)
-                  .map((p) => (
-                    <div key={p.id} className="flex items-center gap-[1.4vh] rounded-[1.4vh] bg-black/35 px-[1.4vh] py-[1vh] text-[2.2vh] font-semibold">
-                      <span className="grid size-[4vh] place-items-center rounded-full font-black text-black" style={{ background: p.color }}>
-                        {p.slot + 1}
-                      </span>
-                      {p.name}
-                      <span className="ml-auto text-[1.6vh] text-white/45">{p.label}</span>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          ))}
-        </div>
+        {teamsView(players)}
         {players.length === 0 && <p className="mt-[3vh] text-[2.2vh] text-amber-200">Ainda não há comandos ligados. Carrega em □ ou lê o código no canto.</p>}
+        <div className="mt-[2.4vh] flex items-center gap-[1.4vh] rounded-[1.8vh] bg-white/[.06] px-[2vh] py-[1.4vh] text-[1.9vh]">
+          <Globe className="size-[2.6vh] text-[#4dabff]" />
+          {boxes.current.size ? (
+            <span>
+              Online com a box de <b>{[...boxes.current.values()].join(", ")}</b>. Os jogadores de lá aparecem nas equipas.
+            </span>
+          ) : (
+            <span>
+              Jogar com um amigo noutra casa: ele carrega em <b>△ Jogar online</b> e escreve o código <b className="font-logo tracking-[.12em] text-mint">{host.code}</b>
+            </span>
+          )}
+        </div>
       </>
     )
     hints = [
       ["a", `Começar (${cfg.minutes} min)`],
       ["c", "Ligar comandos"],
+      ["d", "Jogar online"],
       ["b", "Voltar"],
     ]
+  }
+
+  if (u.screen === "guest") {
+    const on = online.current
+    const m = on.sync
+    header = (
+      <span className="flex items-center gap-[1.2vh] text-[2.8vh] font-extrabold">
+        <Globe className="size-[3.2vh] text-[#4dabff]" /> Futebol online
+      </span>
+    )
+    if (m && (m.mode === "game" || m.mode === "end") && on.game && m.mode === "game") {
+      // o jogo ocupa o ecrã todo (desenhado no ciclo principal)
+      return (
+        <div className="fixed inset-0 bg-black text-white">
+          <canvas ref={canvas} className="h-full w-full" />
+          <div className="pointer-events-none absolute left-[2vh] top-[2vh] flex items-center gap-[0.8vh] rounded-full bg-black/55 px-[1.4vh] py-[0.6vh] text-[1.6vh] font-semibold">
+            <Globe className="size-[1.8vh] text-[#4dabff]" /> Online na box de {m.host}
+          </div>
+          {overlays}
+        </div>
+      )
+    }
+    const mine = (id: string) => !!on.link && id.startsWith(`${on.link.id}/`)
+    content =
+      on.state === "error" ? (
+        <div className="grid h-[60vh] place-items-center text-center">
+          <div>
+            <p className="text-[7vh]">😕</p>
+            <p className="mx-auto max-w-[80vh] text-[2.6vh] font-bold">{on.err}</p>
+          </div>
+        </div>
+      ) : !m ? (
+        <div className="grid h-[60vh] place-items-center text-center">
+          <div>
+            <Globe className="mx-auto size-[9vh] animate-pulse text-[#4dabff]" />
+            <p className="mt-[2vh] text-[2.8vh] font-bold">A ligar à box {on.code}…</p>
+            <p className="mt-[1vh] text-[1.9vh] text-white/55">Pode demorar alguns segundos.</p>
+          </div>
+        </div>
+      ) : m.mode === "end" && on.game ? (
+        <div className="grid h-[60vh] place-items-center text-center">
+          <div>
+            <p className="text-[3vh] text-white/60">Fim do jogo</p>
+            <p className="my-[2vh] text-[14vh] font-black leading-none">
+              <span style={{ color: TEAM_COLORS[0] }}>{on.game.score[0]}</span> <span className="text-white/40">–</span> <span style={{ color: TEAM_COLORS[1] }}>{on.game.score[1]}</span>
+            </p>
+            <p className="text-[2.2vh] text-white/60">À espera que {m.host} comece outro jogo…</p>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="mb-[1vh] text-[4vh] font-extrabold">{m.mode === "lobby" ? "Escolham as equipas" : `${m.host} está no menu`}</p>
+          <p className="mb-[2.4vh] text-[2vh] text-white/60">
+            {m.mode === "lobby" ? `Estás na box de ${m.host}. Muda de equipa com ← →. Quem carregar em ✕ começa o jogo.` : `Espera que ${m.host} abra o Futebol.`}
+          </p>
+          {teamsView(m.players, mine)}
+          {players.length === 0 && <p className="mt-[2vh] text-[2vh] text-amber-200">Liga um comando a esta box (ou um telemóvel) para jogar.</p>}
+        </>
+      )
+    hints = on.state === "error" || m?.mode !== "game" ? [["b", "Sair do modo online"]] : []
   }
 
   if (u.screen === "end") {

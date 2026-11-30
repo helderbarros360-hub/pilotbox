@@ -43,6 +43,8 @@ export type ToTv =
   // imagem de fundo enviada do telemóvel, em pedaços
   | { t: "img"; id: string; i: number; n: number; data: string }
   | { t: "text"; v: string; done?: boolean }
+  // modo online: a box de um amigo envia os comandos de lá
+  | { t: "rpads"; list: { lid: string; name: string; p: Pad }[] }
 export type ToPhone =
   | { t: "welcome"; slot: number; color: string; team: number; name: string }
   | { t: "screen"; mode: "menu" | "game" | "end"; title?: string }
@@ -54,6 +56,8 @@ export type ToPhone =
   | { t: "kicked" }
   | { t: "cfg"; vibrate: boolean; deadzone: number }
   | { t: "imgok" }
+  // modo online: o anfitrião envia o estado (lobby, jogo, fim) à box do amigo
+  | { t: "sync"; mode: "lobby" | "game" | "end" | "menu"; host: string; minutes: number; gid: number; kicks: number; players: OnlinePlayer[]; s?: import("./football").Snap }
   | { t: "imgfail"; why: string }
 
 export const ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -77,6 +81,7 @@ function waitIce(pc: RTCPeerConnection, ms = 2500) {
 // ---------------------------------------------------------------------------------
 // TV
 // ---------------------------------------------------------------------------------
+export type OnlinePlayer = { id: string; name: string; team: 0 | 1; color: string; slot: number; label: string }
 export type Remote = { id: string; name: string; send: (m: ToPhone) => void; via: "rtc" | "relay" | "local" }
 
 export class TvHost {

@@ -13,6 +13,17 @@ import { TEAM_COLORS } from "./teams"
 
 export type Phase = "kickoff" | "play" | "goal" | "end"
 export type Events = { goal?: 0 | 1; kick?: string; end?: boolean; whistle?: boolean }
+export type Snap = {
+  p: [string, number, number, number, number, number][]
+  b: [number, number, number, number]
+  sc: [number, number]
+  t: number
+  ph: Phase
+  pt: number
+  ls: string
+  sb: 0 | 1
+  kt: 0 | 1
+}
 
 export class Football {
   players: PState[] = []
@@ -29,6 +40,42 @@ export class Football {
     this.time = minutes * 60
     for (const p of list) this.players.push({ ...p, color: p.color || TEAM_COLORS[p.team], x: 0, y: 0, vx: 0, vy: 0, r: 20, stamina: 1, kickCd: 0, prevA: false })
     this.reset()
+  }
+
+  /** estado do jogo para enviar à box do amigo (modo online) */
+  snapshot(): Snap {
+    const r = (v: number) => Math.round(v * 10) / 10
+    return {
+      p: this.players.map((p) => [p.id, r(p.x), r(p.y), r(p.vx), r(p.vy), Math.round(p.stamina * 100) / 100]),
+      b: [r(this.ball.x), r(this.ball.y), r(this.ball.vx), r(this.ball.vy)],
+      sc: this.score,
+      t: Math.round(this.time * 10) / 10,
+      ph: this.phase,
+      pt: Math.round(this.phaseT * 100) / 100,
+      ls: this.lastScorer,
+      sb: this.scoredBy,
+      kt: this.kickoffTeam,
+    }
+  }
+  /** aplica o estado que veio da box do anfitrião */
+  apply(s: Snap) {
+    for (const [id, x, y, vx, vy, st] of s.p) {
+      const p = this.players.find((q) => q.id === id)
+      if (!p) continue
+      p.x = x
+      p.y = y
+      p.vx = vx
+      p.vy = vy
+      p.stamina = st
+    }
+    ;[this.ball.x, this.ball.y, this.ball.vx, this.ball.vy] = s.b
+    this.score = s.sc
+    this.time = s.t
+    this.phase = s.ph
+    this.phaseT = s.pt
+    this.lastScorer = s.ls
+    this.scoredBy = s.sb
+    this.kickoffTeam = s.kt
   }
 
   reset() {
