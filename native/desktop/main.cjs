@@ -5,6 +5,8 @@
 const { app, BrowserWindow, ipcMain, shell, session } = require("electron")
 const path = require("node:path")
 const { spawn } = require("node:child_process")
+const fs = require("node:fs")
+const os = require("node:os")
 
 const BOX_URL = process.env.PILOTBOX_URL || "https://pilotbox.pages.dev/tv?app=desktop"
 const BOX_ORIGIN = new URL(BOX_URL).origin
@@ -13,6 +15,8 @@ const BOX_ORIGIN = new URL(BOX_URL).origin
 const UA = {
   youtube: "Mozilla/5.0 (PS4; Leanback Shell) Cobalt/25.lts.40.1035033; compatible; Pilotbox/1.0",
 }
+// jogos na nuvem (Xbox Cloud, GeForce NOW) só aceitam browsers "normais": sem "Electron" no nome
+const chromeUA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required")
 if (!app.requestSingleInstanceLock()) app.quit()
@@ -74,6 +78,7 @@ function openApp(url, kind) {
   })
   appWin.removeMenu()
   if (UA[kind]) appWin.webContents.setUserAgent(UA[kind])
+  else appWin.webContents.setUserAgent(chromeUA())
   appWin.webContents.setWindowOpenHandler(({ url: u }) => {
     appWin.loadURL(u)
     return { action: "deny" }
@@ -93,15 +98,17 @@ function openApp(url, kind) {
       box.focus()
     }
   })
-  appWin.loadURL(url)
   appWin.__kind = kind
+  appWin.loadURL(url)
 }
 
 // o comando dentro das apps completas: setas, Enter, voltar, fechar
 const KEYMAP = { up: "Up", down: "Down", left: "Left", right: "Right", a: "Return", b: "Escape" }
+ipcMain.handle("pb:kind", (e) => (appWin && e.sender === appWin.webContents ? appWin.__kind : ""))
 ipcMain.on("pb:pad", (e, action) => {
   if (!appWin || e.sender !== appWin.webContents) return
   if (action === "close") return appWin.close()
+  if (appWin.__kind === "cloud") return
   if (action === "b" && appWin.__kind !== "youtube") {
     if (appWin.webContents.navigationHistory.canGoBack()) appWin.webContents.navigationHistory.goBack()
     else appWin.close()
@@ -122,6 +129,90 @@ ipcMain.handle("pb:bluetooth", async () => {
   } catch {}
 })
 ipcMain.on("pb:quit", () => app.quit())
+
+// ---------------------------------------------------------------- jogos instalados no PC (Steam e Epic)
+function readJSON(f) {
+  try {
+    return JSON.parse(fs.readFileSync(f, "utf8"))
+  } catch {
+    return null
+  }
+}
+function epicGames() {
+  const dirs = [
+    path.join(process.env.ProgramData || "C:\\ProgramData", "Epic", "EpicGamesLauncher", "Data", "Manifests"),
+    path.join(os.homedir(), "Library", "Application Support", "Epic", "EpicGamesLauncher", "Data", "Manifests"),
+  ]
+  const out = []
+  for (const d of dirs) {
+    let files = []
+    try {
+      files = fs.readdirSync(d).filter((f) => f.endsWith(".item"))
+    } catch {
+      continue
+    }
+    for (const f of files) {
+      const m = readJSON(path.join(d, f))
+      if (!m || !m.AppName || !m.DisplayName || m.bIsIncompleteInstall) continue
+      if (/^UE_|Unreal Engine/i.test(m.AppName + m.DisplayName)) continue
+      const id = [m.CatalogNamespace, m.CatalogItemId, m.AppName].filter(Boolean).map(encodeURIComponent).join("%3A")
+      out.push({ id: `epic:${m.AppName}`, title: m.DisplayName, source: "epic", launch: `com.epicgames.launcher://apps/${id}?action=launch&silent=true` })
+    }
+  }
+  return out
+}
+function steamGames() {
+  const roots = [
+    path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Steam"),
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "Steam"),
+    path.join(os.homedir(), "Library", "Application Support", "Steam"),
+    path.join(os.homedir(), ".steam", "steam"),
+    path.join(os.homedir(), ".local", "share", "Steam"),
+  ]
+  const libs = new Set()
+  for (const r of roots) {
+    const vdf = path.join(r, "steamapps", "libraryfolders.vdf")
+    if (!fs.existsSync(vdf)) continue
+    libs.add(path.join(r, "steamapps"))
+    const txt = fs.readFileSync(vdf, "utf8")
+    for (const m of txt.matchAll(/"path"\s+"([^"]+)"/g)) libs.add(path.join(m[1].replace(/\\\\/g, "\\"), "steamapps"))
+  }
+  const out = []
+  const seen = new Set()
+  for (const lib of libs) {
+    let files = []
+    try {
+      files = fs.readdirSync(lib).filter((f) => /^appmanifest_\d+\.acf$/.test(f))
+    } catch {
+      continue
+    }
+    for (const f of files) {
+      const txt = fs.readFileSync(path.join(lib, f), "utf8")
+      const appid = /"appid"\s+"(\d+)"/.exec(txt)?.[1]
+      const name = /"name"\s+"([^"]+)"/.exec(txt)?.[1]
+      if (!appid || !name || seen.has(appid)) continue
+      if (/Redistributable|Steamworks|Proton|Steam Linux Runtime|SteamVR|Soundtrack|Dedicated Server/i.test(name)) continue
+      seen.add(appid)
+      out.push({ id: `steam:${appid}`, title: name, source: "steam", launch: `steam://rungameid/${appid}`, image: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg` })
+    }
+  }
+  return out
+}
+ipcMain.handle("pb:local-games", () => {
+  try {
+    return [...epicGames(), ...steamGames()].sort((a, b) => a.title.localeCompare(b.title))
+  } catch {
+    return []
+  }
+})
+ipcMain.handle("pb:launch", (_e, url) => {
+  // só abre jogos (Steam e Epic), nada mais
+  if (typeof url === "string" && /^(steam:\/\/rungameid\/\d+|com\.epicgames\.launcher:\/\/apps\/[\w%.-]+\?action=launch&silent=true)$/.test(url)) {
+    shell.openExternal(url)
+    return true
+  }
+  return false
+})
 // espaço livre no disco onde a Pilotbox está instalada
 ipcMain.handle("pb:disk", async () => {
   const st = await require("node:fs").promises.statfs(app.getPath("userData"))

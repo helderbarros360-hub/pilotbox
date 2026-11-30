@@ -8,6 +8,8 @@ type DesktopBridge = {
   openApp(url: string, kind: string): Promise<void>
   openBluetooth(): Promise<void>
   disk?: () => Promise<{ total: number; free: number }>
+  localGames?: () => Promise<PcGame[]>
+  launch?: (url: string) => Promise<boolean>
   quit(): void
   onAppClosed(cb: () => void): void
 }
@@ -15,6 +17,37 @@ declare global {
   interface Window {
     pilotboxNative?: DesktopBridge
   }
+}
+
+/** jogo instalado no PC (Steam ou Epic), encontrado pela app de computador */
+export type PcGame = { id: string; title: string; source: "steam" | "epic"; launch: string; image?: string }
+
+export async function getPcGames(): Promise<PcGame[]> {
+  try {
+    return (await window.pilotboxNative?.localGames?.()) ?? []
+  } catch {
+    return []
+  }
+}
+export async function launchPcGame(g: PcGame) {
+  return (await window.pilotboxNative?.launch?.(g.launch).catch(() => false)) ?? false
+}
+/** jogo na nuvem: na app de PC abre numa janela da box; no Android abre no browser do telemóvel */
+export async function openCloudGame(url: string): Promise<boolean> {
+  const p = nativePlatform()
+  try {
+    if (p === "desktop") {
+      wire()
+      await window.pilotboxNative!.openApp(url, "cloud")
+      return true
+    }
+    if (p === "android" || p === "ios") {
+      const { InAppBrowser } = await import("@capacitor/inappbrowser")
+      await InAppBrowser.openInExternalBrowser({ url })
+      return true
+    }
+  } catch {}
+  return false
 }
 
 export type NativePlatform = "desktop" | "android" | "ios" | null

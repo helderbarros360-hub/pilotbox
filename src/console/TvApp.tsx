@@ -13,7 +13,7 @@ import { WALLPAPERS } from "./wallpapers"
 import { IN_BOX } from "./apps"
 import { useStore } from "@/lib/mini-store"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, isNativeApp, onFullAppClosed, openBluetoothSettings, openFullApp, quitApp } from "@/lib/native"
+import { FULL_APPS, getPcGames, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -24,7 +24,9 @@ type Overlay = null | "quick" | "pair" | "item" | "confirm" | "pause" | "keyboar
 type Press = { id: string; left: boolean; right: boolean; up: boolean; down: boolean } & Record<Btn, boolean>
 type Toast = { id: number; text: string; color: string; icon?: ReactNode }
 type Video = { id: string; title: string; channel: string; channelId: string; thumb: string; published: string; live: boolean; duration: string; views?: number }
-type Tile = { kind: "item"; item: Item } | { kind: "store" } | { kind: "library" } | { kind: "apps" }
+type Tile = { kind: "item"; item: Item } | { kind: "pc"; game: PcGame } | { kind: "store" } | { kind: "library" } | { kind: "apps" }
+// jogos da loja que também podem estar instalados no PC
+const PC_MATCH: Record<string, RegExp> = { fortnite: /^fortnite$/i, rocketleague: /rocket league/i }
 
 const COLORS = ["#ff5d5d", "#4dabff", "#5ee08a", "#ffb84d", "#c77dff", "#4de0d6", "#ff7ac6", "#e6e6e6"]
 const SAVER_AFTER = 120_000
@@ -202,7 +204,17 @@ function ItemArt({ it, big = false }: { it: Item; big?: boolean }) {
     </span>
   )
 }
-function SpecialArt({ t }: { t: Exclude<Tile["kind"], "item"> }) {
+function PcArt({ g, big = false }: { g: PcGame; big?: boolean }) {
+  const hue = [...g.title].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
+  return (
+    <span className="absolute inset-0 overflow-hidden" style={{ background: `linear-gradient(135deg,hsl(${hue} 70% 42%),hsl(${(hue + 40) % 360} 60% 16%))` }}>
+      {!big && <span className="absolute inset-0 grid place-items-center px-[1vh] text-center text-[2vh] font-black leading-tight text-white drop-shadow-lg">{g.title}</span>}
+      {g.image && <img src={g.image} alt="" className={`absolute inset-0 h-full w-full object-cover ${big ? "opacity-90" : ""}`} onError={(e) => ((e.target as HTMLImageElement).style.display = "none")} />}
+      <span className="absolute bottom-[0.6vh] right-[0.6vh] rounded-[0.6vh] bg-black/60 px-[0.6vh] py-[0.2vh] text-[1.2vh] font-bold uppercase">{g.source === "steam" ? "Steam" : "Epic"}</span>
+    </span>
+  )
+}
+function SpecialArt({ t }: { t: Exclude<Tile["kind"], "item" | "pc"> }) {
   const map = {
     store: { bg: "linear-gradient(135deg,#19e3b1,#0c6d8f)", icon: <ShoppingBag className="size-[45%]" /> },
     library: { bg: "linear-gradient(135deg,#3a3f55,#1a1c26)", icon: <Library className="size-[45%]" /> },
@@ -233,6 +245,18 @@ export default function TvApp() {
   const bump = () => setTick((x) => (x + 1) % 1e9)
   const fileInput = useRef<HTMLInputElement>(null)
   const ytPaused = useRef(false)
+  // jogos instalados no PC (só na app de computador)
+  const [pcGames, setPcGames] = useState<PcGame[]>([])
+  const pcRef = useRef<PcGame[]>([])
+  pcRef.current = pcGames
+  useEffect(() => {
+    if (nativePlatform() !== "desktop") return
+    const load = () => getPcGames().then(setPcGames)
+    load()
+    window.addEventListener("focus", load)
+    return () => window.removeEventListener("focus", load)
+  }, [])
+  const pcVersion = (id: string) => (PC_MATCH[id] ? pcRef.current.find((g) => PC_MATCH[id].test(g.title)) : undefined)
   const [storage, setStorage] = useState<{ used: number; quota: number; disk?: { total: number; free: number }; parts: { label: string; bytes: number; color: string }[] } | null>(null)
 
   const ui = useRef({
@@ -964,7 +988,13 @@ export default function TvApp() {
       .get()
       .map(byId)
       .filter((x): x is Item => !!x)
-    if (tab === 0) return [{ kind: "store" }, ...items.filter((x) => !x.media).map((item) => ({ kind: "item" as const, item })), { kind: "library" }]
+    if (tab === 0)
+      return [
+        { kind: "store" },
+        ...items.filter((x) => !x.media).map((item) => ({ kind: "item" as const, item })),
+        ...pcRef.current.map((game) => ({ kind: "pc" as const, game })),
+        { kind: "library" },
+      ]
     return [...items.filter((x) => x.media).map((item) => ({ kind: "item" as const, item })), { kind: "apps" }]
   }
   const TOP = ["Jogos", "Multimédia", "Definições", "Utilizador"]
@@ -1050,6 +1080,7 @@ export default function TvApp() {
       sfx.select()
       return go("library")
     }
+    if (t.kind === "pc") return playPc(t.game)
     activate(t.item)
   }
   function openItemMenu(t: Tile | undefined) {
@@ -1094,6 +1125,17 @@ export default function TvApp() {
       return
     }
     touch(it.id)
+    // jogo na nuvem: se estiver instalado no PC, abre a versão do PC; senão a nuvem numa janela da box
+    if (it.kind === "cloud") {
+      const local = pcVersion(it.id)
+      if (local) return playPc(local)
+      if (isNativeApp()) {
+        sfx.select()
+        toast(`A abrir ${it.title} na nuvem… para voltar, mantém o botão do meio 1 segundo`, "#19e3b1", <Cloud className="size-[2.2vh]" />)
+        openCloudGame(it.url!).then((ok) => ok || openUrl(it))
+        return
+      }
+    }
     // na app instalada, abre a app completa (YouTube TV, Spotify, Twitch)
     if (isNativeApp() && FULL_APPS[it.id]) {
       sfx.select()
@@ -1397,6 +1439,12 @@ export default function TvApp() {
         go("home")
       }
     }
+  }
+
+  function playPc(g: PcGame) {
+    sfx.select()
+    toast(`A abrir ${g.title} pelo ${g.source === "steam" ? "Steam" : "Epic Games"}… quando saíres do jogo, voltas à Pilotbox`, "#19e3b1", <Gamepad2 className="size-[2.2vh]" />)
+    launchPcGame(g).then((ok) => ok || toast("Não consegui abrir o jogo", "#ff5d5d"))
   }
 
   function startDownload(it: Item) {
@@ -2023,7 +2071,11 @@ export default function TvApp() {
   const wpUrl = wpId === "custom" ? customUrl : WALLPAPERS.find((w) => w.id === wpId)?.url || "/wallpapers/aurora.svg"
   const background = (
     <div className="pointer-events-none absolute inset-0">
-      {gameArt ? (
+      {wpId === "game" && focusedTile?.kind === "pc" ? (
+        <div key={focusedTile.game.id} className="console-fade absolute inset-0">
+          <PcArt g={focusedTile.game} big />
+        </div>
+      ) : gameArt ? (
         <div key={gameArt.id} className="console-fade absolute inset-0">
           <ItemArt it={gameArt} big />
         </div>
@@ -2496,7 +2548,7 @@ export default function TvApp() {
         </button>
       </div>
     )
-    const tileLabel = (x: Tile) => (x.kind === "item" ? x.item.title : x.kind === "store" ? "Pilotbox Store" : x.kind === "library" ? "Biblioteca de jogos" : "Todas as apps")
+    const tileLabel = (x: Tile) => (x.kind === "item" ? x.item.title : x.kind === "pc" ? x.game.title : x.kind === "store" ? "Pilotbox Store" : x.kind === "library" ? "Biblioteca de jogos" : "Todas as apps")
     const step = 13.5 // vh por cartão
     content = (
       <>
@@ -2506,7 +2558,7 @@ export default function TvApp() {
               const on = i === f
               const lit = on && u.zone !== "top"
               return (
-                <div key={x.kind === "item" ? x.item.id : x.kind} className="flex items-center gap-[2.4vh]">
+                <div key={x.kind === "item" ? x.item.id : x.kind === "pc" ? x.game.id : x.kind} className="flex items-center gap-[2.4vh]">
                   <button
                     onClick={() => {
                       if (u.rowF[u.tab] === i) activateTile(x)
@@ -2516,7 +2568,7 @@ export default function TvApp() {
                     }}
                     className={`relative shrink-0 overflow-hidden rounded-[2vh] shadow-2xl transition-all duration-200 ${on ? "size-[16vh]" : "size-[11.5vh] opacity-85"} ${lit && u.zone === "row" ? "ring-[0.5vh] ring-white ring-offset-[0.5vh] ring-offset-transparent" : ""}`}
                   >
-                    {x.kind === "item" ? <ItemArt it={x.item} /> : <SpecialArt t={x.kind} />}
+                    {x.kind === "item" ? <ItemArt it={x.item} /> : x.kind === "pc" ? <PcArt g={x.game} /> : <SpecialArt t={x.kind} />}
                     {x.kind === "item" && dl?.id === x.item.id && (
                       <span className="absolute inset-x-0 bottom-0 h-[0.8vh] bg-black/50">
                         <span className="block h-full bg-mint" style={{ width: `${dl.p * 100}%` }} />
@@ -2547,6 +2599,14 @@ export default function TvApp() {
                 <p className="mt-[1vh] text-[8vh] font-black leading-[0.95] drop-shadow-2xl">{t.item.title}</p>
                 <p className="mt-[2vh] max-w-[70vh] text-[2.1vh] leading-relaxed text-white/80">{t.item.desc}</p>
               </>
+            ) : t.kind === "pc" ? (
+              <>
+                <p className="flex items-center gap-[1vh] text-[1.8vh] font-semibold uppercase tracking-wider text-white/60">
+                  <Gamepad2 className="size-[2vh]" /> Instalado neste PC · {t.game.source === "steam" ? "Steam" : "Epic Games"}
+                </p>
+                <p className="mt-[1vh] text-[8vh] font-black leading-[0.95] drop-shadow-2xl">{t.game.title}</p>
+                <p className="mt-[2vh] max-w-[70vh] text-[2.1vh] leading-relaxed text-white/80">Abre pelo {t.game.source === "steam" ? "Steam" : "Epic Games"}. Quando saíres do jogo, voltas à Pilotbox.</p>
+              </>
             ) : (
               <>
                 <p className="text-[8vh] font-black leading-[0.95]">{tileLabel(t)}</p>
@@ -2557,7 +2617,7 @@ export default function TvApp() {
             )}
             <div className="mt-[4vh] flex items-center gap-[1.6vh]">
               <button onClick={() => activateTile(t)} className={`rounded-full px-[5vh] py-[1.8vh] text-[2.6vh] font-extrabold transition-all ${u.zone === "hero" && u.heroF === 0 ? "scale-105 bg-white text-black ring-[0.4vh] ring-white/40 ring-offset-[0.4vh] ring-offset-transparent" : "bg-white/15"}`}>
-                {t.kind === "item" ? actionLabel(t.item, true, dl?.id === t.item.id) : "Abrir"}
+                {t.kind === "item" ? actionLabel(t.item, true, dl?.id === t.item.id) : t.kind === "pc" ? "Jogar" : "Abrir"}
               </button>
               {t.kind === "item" && (
                 <button onClick={() => openItemMenu(t)} className={`grid size-[7vh] place-items-center rounded-full text-[3vh] font-black transition-all ${u.zone === "hero" && u.heroF === 1 ? "bg-white text-black" : "bg-white/15"}`}>
@@ -2581,7 +2641,7 @@ export default function TvApp() {
             ["c", "Ligar comandos"],
           ]
         : [
-            ["a", t?.kind === "item" ? actionLabel(t.item, true, false) : "Abrir"],
+            ["a", t?.kind === "item" ? actionLabel(t.item, true, false) : t?.kind === "pc" ? "Jogar" : "Abrir"],
             ["start", "Opções"],
             ["c", "Ligar comandos"],
             ["home", "Centro de controlo"],
