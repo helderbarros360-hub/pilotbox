@@ -77,7 +77,7 @@ jobs:
   publish:
     name: Publicar downloads
     needs: [android, desktop]
-    if: always() && needs.android.result == 'success'
+    if: always() && (needs.android.result == 'success' || needs.desktop.result != 'cancelled')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
