@@ -326,6 +326,58 @@ if (typeof window !== "undefined") {
 }
 const nativeTapped = new Map<number, Set<number>>()
 
+/**
+ * Põe qualquer comando no esquema "standard" (✕=0, ○=1, □=2, △=3, L1, R1, L2, R2, SHARE, OPTIONS, L3, R3, cruz 12-15, PS=16).
+ * Alguns comandos por Bluetooth (PS4/PS5 no Windows, sobretudo com o Steam aberto) chegam "em bruto", com outra ordem
+ * e com a cruz num eixo — sem isto ligavam mas não mexiam.
+ */
+function toStandard(gp: Gamepad): { axes: number[]; btn: (i: number) => boolean } {
+  const pressed = (i: number) => !!gp.buttons[i]?.pressed || (gp.buttons[i]?.value ?? 0) > 0.5
+  if (gp.mapping === "standard") return { axes: [gp.axes[0] ?? 0, gp.axes[1] ?? 0, gp.axes[2] ?? 0, gp.axes[3] ?? 0], btn: pressed }
+  const sony = /054c|sony|wireless controller|dualsense|dualshock/i.test(gp.id)
+  // cruz num eixo "hat" (normalmente o 9): -1 = cima, depois em passos de 2/7 no sentido dos ponteiros; fora de [-1,1] = solta
+  let hatAxis = -1
+  for (const i of [9, 6, 7, 8, 10]) {
+    const v = gp.axes[i]
+    if (v !== undefined && (v > 1.05 || v < -1.05 || Math.abs((((v + 1) * 7) / 2) % 1) < 0.08)) {
+      hatAxis = i
+      break
+    }
+  }
+  const hat = hatAxis >= 0 ? gp.axes[hatAxis] : 2
+  const dir = hat >= -1.05 && hat <= 1.05 ? Math.round(((hat + 1) * 7) / 2) % 8 : -1 // 0 cima … 7 cima-esquerda
+  const up = dir === 7 || dir === 0 || dir === 1
+  const right = dir >= 1 && dir <= 3
+  const down = dir >= 3 && dir <= 5
+  const left = dir >= 5 && dir <= 7
+  if (sony) {
+    // ordem em bruto da Sony: □ ✕ ○ △ L1 R1 L2 R2 SHARE OPTIONS L3 R3 PS TOUCHPAD; analógico direito nos eixos 2 e 5
+    const raw = [1, 2, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    const trig = (a: number) => (gp.axes[a] ?? -1) > 0
+    return {
+      axes: [gp.axes[0] ?? 0, gp.axes[1] ?? 0, gp.axes[2] ?? 0, gp.axes[5] ?? 0],
+      btn: (i) =>
+        i < 12
+          ? pressed(raw[i]) || (i === 6 && trig(3)) || (i === 7 && trig(4))
+          : i === 12
+            ? up
+            : i === 13
+              ? down
+              : i === 14
+                ? left
+                : i === 15
+                  ? right
+                  : i === 16
+                    ? pressed(12)
+                    : false,
+    }
+  }
+  return {
+    axes: [gp.axes[0] ?? 0, gp.axes[1] ?? 0, gp.axes[2] ?? 0, gp.axes[3] ?? 0],
+    btn: (i) => (i >= 12 && i <= 15 && hatAxis >= 0 ? [up, down, left, right][i - 12] : pressed(i)),
+  }
+}
+
 export function readGamepads(): LocalPad[] {
   const out: LocalPad[] = []
   for (const m of nativePads.values()) {
@@ -350,10 +402,11 @@ export function readGamepads(): LocalPad[] {
   const gps = navigator.getGamepads ? navigator.getGamepads() : []
   for (const gp of gps) {
     if (!gp || !gp.connected) continue
+    const m = toStandard(gp)
     const dz = (v: number) => (Math.abs(v) < 0.18 ? 0 : v)
-    const btn = (i: number) => !!gp.buttons[i]?.pressed
-    let x = dz(gp.axes[0] ?? 0)
-    let y = dz(gp.axes[1] ?? 0)
+    const btn = (i: number) => m.btn(i)
+    let x = dz(m.axes[0])
+    let y = dz(m.axes[1])
     // cruz digital
     if (btn(14)) x = -1
     if (btn(15)) x = 1
@@ -366,8 +419,8 @@ export function readGamepads(): LocalPad[] {
       pad: {
         x,
         y,
-        rx: dz(gp.axes[2] ?? 0),
-        ry: dz(gp.axes[3] ?? 0),
+        rx: dz(m.axes[2]),
+        ry: dz(m.axes[3]),
         a: btn(0),
         b: btn(1),
         c: btn(2),

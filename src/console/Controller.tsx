@@ -5,6 +5,15 @@ import { EMPTY_PAD, PhoneLink, isLocal, type Btn, type Pad, type ToPhone } from 
 import { shrinkImage } from "./profiles"
 
 const NAME_KEY = "playbox:name"
+const TILT_KEY = "playbox:tilt"
+const VIB_KEY = "playbox:vib"
+
+/** vibrações com "forma": toque curto, pancada, golo/explosão em pulsos */
+function pattern(ms: number): number | number[] {
+  if (ms >= 250) return [Math.round(ms * 0.45), 70, Math.round(ms * 0.3), 60, Math.round(ms * 0.25)]
+  if (ms >= 60) return [ms, 40, Math.round(ms / 2)]
+  return ms
+}
 
 function JoinForm() {
   const nav = useNavigate()
@@ -71,7 +80,42 @@ function Gamepad({ code }: { code: string }) {
   const dpad = useRef({ up: false, down: false, left: false, right: false })
   const stickRef = useRef<{ l: Stick; r: Stick }>({ l: null, r: null })
   const opts = useRef({ vibrate: true, deadzone: 0.12 })
-  const buzz = (n: number) => opts.current.vibrate && navigator.vibrate?.(n)
+  const [vib, setVib] = useState(() => localStorage.getItem(VIB_KEY) !== "0")
+  const vibRef = useRef(vib)
+  vibRef.current = vib
+  const buzz = (n: number) => opts.current.vibrate && vibRef.current && navigator.vibrate?.(pattern(n))
+  // giroscópio: inclinar o telemóvel como um volante mexe o analógico esquerdo
+  const [tilt, setTilt] = useState(() => localStorage.getItem(TILT_KEY) === "1")
+  const tiltX = useRef(0)
+  useEffect(() => {
+    if (!tilt) {
+      tiltX.current = 0
+      return
+    }
+    const on = (e: DeviceOrientationEvent) => {
+      const angle = screen.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 0
+      const raw = angle === 90 ? (e.beta ?? 0) : angle === 270 || angle === -90 ? -(e.beta ?? 0) : (e.gamma ?? 0)
+      const v = Math.max(-1, Math.min(1, raw / 28))
+      tiltX.current = Math.abs(v) < 0.12 ? 0 : v
+    }
+    window.addEventListener("deviceorientation", on)
+    return () => window.removeEventListener("deviceorientation", on)
+  }, [tilt])
+  async function toggleTilt() {
+    if (!tilt) {
+      const D = window.DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> }
+      if (D?.requestPermission) {
+        try {
+          if ((await D.requestPermission()) !== "granted") return
+        } catch {
+          return
+        }
+      }
+    }
+    localStorage.setItem(TILT_KEY, tilt ? "0" : "1")
+    setTilt(!tilt)
+    buzz(30)
+  }
 
   useEffect(() => {
     const check = () => setPortrait(window.innerHeight > window.innerWidth)
@@ -133,6 +177,7 @@ function Gamepad({ code }: { code: string }) {
   function merged(): Pad {
     const p = { ...pad.current }
     const d = dpad.current
+    if (!stickRef.current.l && tiltX.current) p.x = tiltX.current
     if (d.left || d.right) p.x = d.left ? -1 : 1
     if (d.up || d.down) p.y = d.up ? -1 : 1
     return p
@@ -257,27 +302,27 @@ function Gamepad({ code }: { code: string }) {
 
   // peças de desenho
   const Face = ({ k, sym, c, label, style }: { k: Btn; sym: string; c: string; label?: string; style: React.CSSProperties }) => (
-    <button {...hold(() => press(k, true), () => press(k, false))} className="absolute grid size-[19vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-white/10 bg-[#1c1e28] shadow-[0_5px_0_rgba(0,0,0,.45)] transition-transform" style={{ ...style, transform: `translate(-50%,-50%) ${down[k] ? "scale(.88)" : ""}`, background: down[k] ? c : undefined }}>
+    <button {...hold(() => press(k, true), () => press(k, false))} className="absolute grid size-[18vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[radial-gradient(circle_at_35%_30%,#3a3c46,#121318_70%)] shadow-[0_0.8vmin_0_#9aa0ab,0_1.4vmin_2vmin_rgba(0,0,0,.35)] transition-transform" style={{ ...style, transform: `translate(-50%,-50%) ${down[k] ? "scale(.9) translateY(.6vmin)" : ""}`, background: down[k] ? c : undefined }}>
       <span className="text-[8vmin] font-black leading-none" style={{ color: down[k] ? "#0b0c11" : c }}>
         {sym}
       </span>
-      {label && <span className="absolute -bottom-[4.4vmin] whitespace-nowrap text-[3vmin] font-semibold text-white/45">{label}</span>}
+      {label && <span className="absolute -bottom-[4.6vmin] whitespace-nowrap text-[2.8vmin] font-bold text-black/40">{label}</span>}
     </button>
   )
   const Dir = ({ k, rot, style }: { k: keyof typeof dpad.current; rot: number; style: React.CSSProperties }) => (
-    <button {...hold(() => pressDir(k, true), () => pressDir(k, false))} className={`absolute grid h-[15vmin] w-[13vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[2.5vmin] border-2 border-white/10 ${down[k] ? "bg-white/40" : "bg-[#1c1e28]"}`} style={style}>
-      <span className="text-[5vmin] text-white/70" style={{ transform: `rotate(${rot}deg)` }}>
+    <button {...hold(() => pressDir(k, true), () => pressDir(k, false))} className={`absolute grid h-[14vmin] w-[12vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[2.5vmin] shadow-[0_0.7vmin_0_#9aa0ab] ${down[k] ? "translate-y-[.5vmin] bg-[#4b4e5a]" : "bg-[linear-gradient(#2c2e37,#16171d)]"}`} style={style}>
+      <span className="text-[4.4vmin] text-white/60" style={{ transform: `rotate(${rot}deg)` }}>
         ▲
       </span>
     </button>
   )
   const Shoulder = ({ k, children, wide }: { k: Btn; children: ReactNode; wide?: boolean }) => (
-    <button {...hold(() => press(k, true), () => press(k, false))} className={`h-[12vmin] rounded-[3vmin] border-2 border-white/10 text-[4vmin] font-extrabold ${wide ? "w-[24vmin]" : "w-[20vmin]"} ${down[k] ? "bg-white text-black" : "bg-[#1c1e28] text-white/80"}`}>
+    <button {...hold(() => press(k, true), () => press(k, false))} className={`h-[12vmin] rounded-t-[5vmin] rounded-b-[2vmin] text-[4vmin] font-extrabold shadow-[inset_0_-1vmin_0_rgba(0,0,0,.12)] ${wide ? "w-[24vmin]" : "w-[20vmin]"} ${down[k] ? "bg-[#9aa0ab] text-black" : "bg-[linear-gradient(#ffffff,#d9dce3)] text-black/70"}`}>
       {children}
     </button>
   )
   const Small = ({ k, children, round }: { k: Btn; children: ReactNode; round?: boolean }) => (
-    <button {...hold(() => press(k, true), () => press(k, false))} className={`grid place-items-center border-2 border-white/10 font-bold ${round ? "size-[15vmin] rounded-full text-[6vmin]" : "h-[9vmin] rounded-full px-[3.4vmin] text-[3.2vmin]"} ${down[k] ? "bg-white text-black" : "bg-[#1c1e28] text-white/80"}`}>
+    <button {...hold(() => press(k, true), () => press(k, false))} className={`grid place-items-center font-bold ${round ? "size-[13vmin] rounded-full text-[6vmin]" : "h-[8vmin] rounded-full px-[3vmin] text-[2.8vmin]"} ${down[k] ? "bg-[#9aa0ab] text-black" : "bg-[#17181e] text-white/75"} shadow-[0_0.5vmin_0_#9aa0ab]`}>
       {children}
     </button>
   )
@@ -288,14 +333,19 @@ function Gamepad({ code }: { code: string }) {
         <div className="pointer-events-none fixed size-[60px] -translate-x-1/2 -translate-y-1/2 rounded-full shadow-xl" style={{ left: s.cx + s.dx, top: s.cy + s.dy, background: color }} />
       </>
     ) : (
-      <div className="pointer-events-none absolute grid size-[30vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-dashed border-white/15" style={rest}>
-        <span className="size-[14vmin] rounded-full bg-white/10" />
+      <div className="pointer-events-none absolute grid size-[24vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[#101116] shadow-[inset_0_1vmin_2vmin_rgba(0,0,0,.6),0_0.6vmin_0_#9aa0ab]" style={rest}>
+        <span className="grid size-[16vmin] place-items-center rounded-full bg-[radial-gradient(circle_at_40%_35%,#3b3d47,#16171c)]">
+          <span className="size-[11vmin] rounded-full border-[0.6vmin] border-white/5" />
+        </span>
       </div>
     )
 
   return (
     <div className="fixed inset-0 touch-none select-none overflow-hidden bg-[#0b0c11] text-white" style={{ WebkitUserSelect: "none", WebkitTouchCallout: "none" }} onContextMenu={(e) => e.preventDefault()}>
       <div className="pointer-events-none absolute inset-0" style={{ background: `radial-gradient(60% 50% at 50% 0%, ${color}33, transparent 70%)` }} />
+      {/* corpo do comando (estilo DualSense) */}
+      <div className="pointer-events-none absolute inset-x-[1.5vmin] bottom-[1.5vmin] top-[13vmin] rounded-[10vmin] bg-[linear-gradient(170deg,#ffffff,#e4e6eb_55%,#cfd3da)] shadow-[0_2vmin_5vmin_rgba(0,0,0,.6)]" />
+      <div className="pointer-events-none absolute bottom-[1.5vmin] left-1/2 h-[30vmin] w-[46vmin] -translate-x-1/2 rounded-t-[8vmin] rounded-b-[10vmin] bg-[linear-gradient(#1a1b21,#0d0e12)]" />
 
       {/* zonas dos analógicos (por baixo de tudo) */}
       <div className="absolute bottom-0 left-0 top-[16vmin] w-[42%]" {...stickHandlers("l")} />
@@ -316,7 +366,9 @@ function Gamepad({ code }: { code: string }) {
       </div>
 
       {/* centro: estado e botões do meio */}
-      <div className="absolute left-1/2 top-[3vmin] flex -translate-x-1/2 flex-col items-center">
+      <div className="absolute left-1/2 top-[15vmin] flex h-[22vmin] w-[48vmin] -translate-x-1/2 flex-col items-center justify-center rounded-[3vmin] bg-[linear-gradient(#26272e,#121317)] shadow-[inset_0_0.4vmin_0_rgba(255,255,255,.08),0_0.6vmin_0_#9aa0ab]">
+        <span className="absolute -left-[1.2vmin] top-[2vmin] bottom-[2vmin] w-[0.9vmin] rounded-full" style={{ background: color, boxShadow: `0 0 14px ${color}` }} />
+        <span className="absolute -right-[1.2vmin] top-[2vmin] bottom-[2vmin] w-[0.9vmin] rounded-full" style={{ background: color, boxShadow: `0 0 14px ${color}` }} />
         <div className="flex items-center gap-[2vmin]">
           <span className="grid size-[9vmin] place-items-center rounded-full text-[4.6vmin] font-black text-black" style={{ background: color }}>
             {me ? me.slot + 1 : "…"}
@@ -330,15 +382,18 @@ function Gamepad({ code }: { code: string }) {
             </p>
           </div>
         </div>
-        {/* barra de luz como no comando */}
-        <span className="mt-[2vmin] h-[1.2vmin] w-[30vmin] rounded-full" style={{ background: color, boxShadow: `0 0 18px ${color}` }} />
+        {tilt && <p className="mt-[1vmin] text-[2.4vmin] font-semibold text-white/45">Inclinar para virar: ligado</p>}
       </div>
-      <div className="absolute left-1/2 top-[44%] flex -translate-x-1/2 -translate-y-1/2 items-center gap-[4vmin]">
+      <div className="absolute left-[calc(50%-42vmin)] top-[22vmin]">
         <Small k="select">CREATE</Small>
+      </div>
+      <div className="absolute right-[calc(50%-35vmin)] top-[22vmin]">
+        <Small k="start">☰</Small>
+      </div>
+      <div className="absolute left-1/2 top-[54%] -translate-x-1/2 -translate-y-1/2">
         <Small k="home" round>
-          <img src="/logo.svg" alt="Início" className="size-[8vmin]" />
+          <img src="/logo.svg" alt="Início" className="size-[7vmin]" />
         </Small>
-        <Small k="start">OPTIONS ☰</Small>
       </div>
       <div className="absolute bottom-[3vmin] left-1/2 flex -translate-x-1/2 gap-[3vmin]">
         <button onClick={() => setSheet(true)} className="grid size-[10vmin] place-items-center rounded-full bg-white/10" aria-label="Definições do comando">
@@ -359,10 +414,10 @@ function Gamepad({ code }: { code: string }) {
 
       {/* botões de ação */}
       <div className="absolute right-[18%] top-[45%]">
-        <Face k="d" sym="△" c="#5ee8b0" style={{ left: 0, top: "-15vmin" }} />
+        <Face k="d" sym="△" c="#3ee6a8" style={{ left: 0, top: "-15vmin" }} />
         <Face k="c" sym="□" c="#ff9be0" style={{ left: "-15vmin", top: 0 }} />
-        <Face k="b" sym="○" c="#ff7a7a" style={{ left: "15vmin", top: 0 }} label={inGame ? "correr" : "voltar"} />
-        <Face k="a" sym="✕" c="#8fb4ff" style={{ left: 0, top: "15vmin" }} label={inGame ? "chutar" : "escolher"} />
+        <Face k="b" sym="○" c="#ff5a6a" style={{ left: "15vmin", top: 0 }} label={inGame ? "correr" : "voltar"} />
+        <Face k="a" sym="✕" c="#7ea8ff" style={{ left: 0, top: "15vmin" }} label={inGame ? "chutar" : "escolher"} />
       </div>
 
       {/* escrever na TV (pesquisas) */}
@@ -425,6 +480,31 @@ function Gamepad({ code }: { code: string }) {
               </span>
               <input type="file" accept="image/*" className="hidden" onChange={(e) => (sendImage(e.target.files?.[0]), (e.target.value = ""))} />
             </label>
+            <button onClick={toggleTilt} className="mb-2 flex w-full items-center gap-3 rounded-2xl bg-white/[.06] p-4 text-left">
+              <span className="flex-1">
+                <span className="block font-bold">Inclinar para virar</span>
+                <span className="block text-sm text-white/55">Usa o giroscópio: inclina o telemóvel como um volante (ótimo nas corridas)</span>
+              </span>
+              <span className={`h-7 w-12 rounded-full p-1 transition ${tilt ? "bg-mint" : "bg-white/20"}`}>
+                <span className={`block size-5 rounded-full bg-white transition ${tilt ? "translate-x-5" : ""}`} />
+              </span>
+            </button>
+            <button
+              onClick={() => {
+                localStorage.setItem(VIB_KEY, vib ? "0" : "1")
+                setVib(!vib)
+                if (!vib) navigator.vibrate?.(pattern(300))
+              }}
+              className="mb-2 flex w-full items-center gap-3 rounded-2xl bg-white/[.06] p-4 text-left"
+            >
+              <span className="flex-1">
+                <span className="block font-bold">Vibração</span>
+                <span className="block text-sm text-white/55">{"vibrate" in navigator ? "Treme ao chutar, bater e marcar golo" : "Este telemóvel não deixa o browser vibrar (iPhone)"}</span>
+              </span>
+              <span className={`h-7 w-12 rounded-full p-1 transition ${vib ? "bg-mint" : "bg-white/20"}`}>
+                <span className={`block size-5 rounded-full bg-white transition ${vib ? "translate-x-5" : ""}`} />
+              </span>
+            </button>
             <button
               onClick={() => {
                 const n = prompt("O teu nome", name)?.trim().slice(0, 14)

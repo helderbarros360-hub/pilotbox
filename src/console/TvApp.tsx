@@ -149,9 +149,9 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
     icon: <Gamepad2 />,
     rows: [
       { id: "pair", label: "Emparelhar um comando", kind: "action", hint: "Telemóvel, PS4, PS5 ou Xbox" },
-      { id: "bluetooth", label: "Abrir as definições de Bluetooth", kind: "action", hint: "Para emparelhar um comando sem fios pela primeira vez" },
+      { id: "bluetooth", label: "Abrir as definições de Bluetooth", kind: "action", hint: "Comando PS liga mas não mexe? Fecha o Steam ou desliga lá o \"Suporte de configuração PlayStation\"" },
       { id: "kick", label: "Desligar comando", kind: "cycle" },
-      { id: "vibrate", label: "Vibração nos telemóveis", kind: "bool" },
+      { id: "vibrate", label: "Vibração (telemóveis e comandos)", kind: "bool" },
       { id: "deadzone", label: "Zona morta dos analógicos", kind: "range", min: 5, max: 35, step: 5, unit: "%" },
     ],
   },
@@ -3652,7 +3652,17 @@ export default function TvApp() {
       if (playersRef.current.length >= 4) trophy({ unlock: "party-4" })
       if (playersRef.current.some((p) => p.kind === "online")) trophy({ unlock: "online" })
     }
-    if (ev.buzz && settings.get().vibrate) for (const b of ev.buzz) remotes.current.get(b.id)?.send({ t: "buzz", ms: b.ms })
+    if (ev.buzz && settings.get().vibrate)
+      for (const b of ev.buzz) {
+        remotes.current.get(b.id)?.send({ t: "buzz", ms: b.ms })
+        // comandos PS/Xbox ligados à box também tremem
+        const gi = /^gp(\d+)$/.exec(b.id)
+        if (gi) {
+          const gp = navigator.getGamepads?.()[+gi[1]] as (Gamepad & { vibrationActuator?: { playEffect?: (t: string, o: object) => Promise<unknown> } }) | null
+          const strong = b.ms >= 250 ? 1 : b.ms >= 60 ? 0.6 : 0.25
+          gp?.vibrationActuator?.playEffect?.("dual-rumble", { duration: Math.min(b.ms, 800), strongMagnitude: strong, weakMagnitude: Math.min(1, strong + 0.3) }).catch(() => {})
+        }
+      }
     if (ev.end) setTimeout(() => go("end"), 900)
   }
   function playSound(snd: NonNullable<BoxGame["lastSound"]>) {
