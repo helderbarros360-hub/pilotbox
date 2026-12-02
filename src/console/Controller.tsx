@@ -79,6 +79,31 @@ function Gamepad({ code }: { code: string }) {
   const pad = useRef<Pad>({ ...EMPTY_PAD })
   const dpad = useRef({ up: false, down: false, left: false, right: false })
   const stickRef = useRef<{ l: Stick; r: Stick }>({ l: null, r: null })
+  const held = useRef(new Map<number, () => void>())
+  useEffect(() => {
+    const up = (e: PointerEvent) => {
+      const f = held.current.get(e.pointerId)
+      if (f) {
+        held.current.delete(e.pointerId)
+        f()
+      }
+    }
+    const all = () => {
+      for (const f of held.current.values()) f()
+      held.current.clear()
+    }
+    const vis = () => document.hidden && all()
+    window.addEventListener("pointerup", up, true)
+    window.addEventListener("pointercancel", up, true)
+    window.addEventListener("blur", all)
+    document.addEventListener("visibilitychange", vis)
+    return () => {
+      window.removeEventListener("pointerup", up, true)
+      window.removeEventListener("pointercancel", up, true)
+      window.removeEventListener("blur", all)
+      document.removeEventListener("visibilitychange", vis)
+    }
+  }, [])
   const opts = useRef({ vibrate: true, deadzone: 0.12 })
   const [vib, setVib] = useState(() => localStorage.getItem(VIB_KEY) !== "0")
   const vibRef = useRef(vib)
@@ -217,20 +242,16 @@ function Gamepad({ code }: { code: string }) {
     setDown((d) => ({ ...d, [k]: v }))
     if (v) buzz(8)
   }
+  // cada dedo que carrega num botão fica registado: quando esse dedo sai (em qualquer sítio do ecrã), o botão solta.
+  // os botões são redesenhados quando carregas, por isso o "soltar" do próprio botão às vezes perdia-se e a tecla ficava presa.
   const hold = (onDown: () => void, onUp: () => void) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.stopPropagation()
-      try {
-        ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
-      } catch {}
+      e.preventDefault()
+      held.current.get(e.pointerId)?.()
+      held.current.set(e.pointerId, onUp)
       onDown()
     },
-    onPointerUp: (e: React.PointerEvent) => {
-      e.stopPropagation()
-      onUp()
-    },
-    onPointerCancel: onUp,
-    onLostPointerCapture: onUp,
   })
 
   // ---- analógicos flutuantes: tocas em qualquer sítio livre do lado esquerdo/direito
@@ -302,27 +323,27 @@ function Gamepad({ code }: { code: string }) {
 
   // peças de desenho
   const Face = ({ k, sym, c, label, style }: { k: Btn; sym: string; c: string; label?: string; style: React.CSSProperties }) => (
-    <button {...hold(() => press(k, true), () => press(k, false))} className="absolute grid size-[18vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[radial-gradient(circle_at_35%_30%,#3a3c46,#121318_70%)] shadow-[0_0.8vmin_0_#9aa0ab,0_1.4vmin_2vmin_rgba(0,0,0,.35)] transition-transform" style={{ ...style, transform: `translate(-50%,-50%) ${down[k] ? "scale(.9) translateY(.6vmin)" : ""}`, background: down[k] ? c : undefined }}>
-      <span className="text-[8vmin] font-black leading-none" style={{ color: down[k] ? "#0b0c11" : c }}>
+    <button {...hold(() => press(k, true), () => press(k, false))} className="absolute grid size-[18dvmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[radial-gradient(circle_at_35%_30%,#3a3c46,#121318_70%)] shadow-[0_0.8dvmin_0_#9aa0ab,0_1.4dvmin_2dvmin_rgba(0,0,0,.35)] transition-transform" style={{ ...style, transform: `translate(-50%,-50%) ${down[k] ? "scale(.9) translateY(.6dvmin)" : ""}`, background: down[k] ? c : undefined }}>
+      <span className="text-[8dvmin] font-black leading-none" style={{ color: down[k] ? "#0b0c11" : c }}>
         {sym}
       </span>
-      {label && <span className="absolute -bottom-[4.6vmin] whitespace-nowrap text-[2.8vmin] font-bold text-black/40">{label}</span>}
+      {label && <span className="absolute -bottom-[4.6dvmin] whitespace-nowrap text-[2.8dvmin] font-bold text-black/40">{label}</span>}
     </button>
   )
   const Dir = ({ k, rot, style }: { k: keyof typeof dpad.current; rot: number; style: React.CSSProperties }) => (
-    <button {...hold(() => pressDir(k, true), () => pressDir(k, false))} className={`absolute grid h-[14vmin] w-[12vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[2.5vmin] shadow-[0_0.7vmin_0_#9aa0ab] ${down[k] ? "translate-y-[.5vmin] bg-[#4b4e5a]" : "bg-[linear-gradient(#2c2e37,#16171d)]"}`} style={style}>
-      <span className="text-[4.4vmin] text-white/60" style={{ transform: `rotate(${rot}deg)` }}>
+    <button {...hold(() => pressDir(k, true), () => pressDir(k, false))} className={`absolute grid h-[14dvmin] w-[12dvmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-[2.5dvmin] shadow-[0_0.7dvmin_0_#9aa0ab] ${down[k] ? "translate-y-[.5dvmin] bg-[#4b4e5a]" : "bg-[linear-gradient(#2c2e37,#16171d)]"}`} style={style}>
+      <span className="text-[4.4dvmin] text-white/60" style={{ transform: `rotate(${rot}deg)` }}>
         ▲
       </span>
     </button>
   )
   const Shoulder = ({ k, children, wide }: { k: Btn; children: ReactNode; wide?: boolean }) => (
-    <button {...hold(() => press(k, true), () => press(k, false))} className={`h-[12vmin] rounded-t-[5vmin] rounded-b-[2vmin] text-[4vmin] font-extrabold shadow-[inset_0_-1vmin_0_rgba(0,0,0,.12)] ${wide ? "w-[24vmin]" : "w-[20vmin]"} ${down[k] ? "bg-[#9aa0ab] text-black" : "bg-[linear-gradient(#ffffff,#d9dce3)] text-black/70"}`}>
+    <button {...hold(() => press(k, true), () => press(k, false))} className={`h-[12dvmin] rounded-t-[5dvmin] rounded-b-[2dvmin] text-[4dvmin] font-extrabold shadow-[inset_0_-1dvmin_0_rgba(0,0,0,.12)] ${wide ? "w-[24dvmin]" : "w-[20dvmin]"} ${down[k] ? "bg-[#9aa0ab] text-black" : "bg-[linear-gradient(#ffffff,#d9dce3)] text-black/70"}`}>
       {children}
     </button>
   )
   const Small = ({ k, children, round }: { k: Btn; children: ReactNode; round?: boolean }) => (
-    <button {...hold(() => press(k, true), () => press(k, false))} className={`grid place-items-center font-bold ${round ? "size-[13vmin] rounded-full text-[6vmin]" : "h-[8vmin] rounded-full px-[3vmin] text-[2.8vmin]"} ${down[k] ? "bg-[#9aa0ab] text-black" : "bg-[#17181e] text-white/75"} shadow-[0_0.5vmin_0_#9aa0ab]`}>
+    <button {...hold(() => press(k, true), () => press(k, false))} className={`grid place-items-center font-bold ${round ? "size-[13dvmin] rounded-full text-[6dvmin]" : "h-[8dvmin] rounded-full px-[3dvmin] text-[2.8dvmin]"} ${down[k] ? "bg-[#9aa0ab] text-black" : "bg-[#17181e] text-white/75"} shadow-[0_0.5dvmin_0_#9aa0ab]`}>
       {children}
     </button>
   )
@@ -333,9 +354,9 @@ function Gamepad({ code }: { code: string }) {
         <div className="pointer-events-none fixed size-[60px] -translate-x-1/2 -translate-y-1/2 rounded-full shadow-xl" style={{ left: s.cx + s.dx, top: s.cy + s.dy, background: color }} />
       </>
     ) : (
-      <div className="pointer-events-none absolute grid size-[24vmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[#101116] shadow-[inset_0_1vmin_2vmin_rgba(0,0,0,.6),0_0.6vmin_0_#9aa0ab]" style={rest}>
-        <span className="grid size-[16vmin] place-items-center rounded-full bg-[radial-gradient(circle_at_40%_35%,#3b3d47,#16171c)]">
-          <span className="size-[11vmin] rounded-full border-[0.6vmin] border-white/5" />
+      <div className="pointer-events-none absolute grid size-[24dvmin] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[#101116] shadow-[inset_0_1dvmin_2dvmin_rgba(0,0,0,.6),0_0.6dvmin_0_#9aa0ab]" style={rest}>
+        <span className="grid size-[16dvmin] place-items-center rounded-full bg-[radial-gradient(circle_at_40%_35%,#3b3d47,#16171c)]">
+          <span className="size-[11dvmin] rounded-full border-[0.6dvmin] border-white/5" />
         </span>
       </div>
     )
@@ -344,80 +365,80 @@ function Gamepad({ code }: { code: string }) {
     <div className="fixed inset-0 touch-none select-none overflow-hidden bg-[#0b0c11] text-white" style={{ WebkitUserSelect: "none", WebkitTouchCallout: "none" }} onContextMenu={(e) => e.preventDefault()}>
       <div className="pointer-events-none absolute inset-0" style={{ background: `radial-gradient(60% 50% at 50% 0%, ${color}33, transparent 70%)` }} />
       {/* corpo do comando (estilo DualSense) */}
-      <div className="pointer-events-none absolute inset-x-[1.5vmin] bottom-[1.5vmin] top-[13vmin] rounded-[10vmin] bg-[linear-gradient(170deg,#ffffff,#e4e6eb_55%,#cfd3da)] shadow-[0_2vmin_5vmin_rgba(0,0,0,.6)]" />
-      <div className="pointer-events-none absolute bottom-[1.5vmin] left-1/2 h-[30vmin] w-[46vmin] -translate-x-1/2 rounded-t-[8vmin] rounded-b-[10vmin] bg-[linear-gradient(#1a1b21,#0d0e12)]" />
+      <div className="pointer-events-none absolute inset-x-[1.5dvmin] bottom-[1.5dvmin] top-[13dvmin] rounded-[10dvmin] bg-[linear-gradient(170deg,#ffffff,#e4e6eb_55%,#cfd3da)] shadow-[0_2dvmin_5dvmin_rgba(0,0,0,.6)]" />
+      <div className="pointer-events-none absolute bottom-[1.5dvmin] left-1/2 h-[30dvmin] w-[46dvmin] -translate-x-1/2 rounded-t-[8dvmin] rounded-b-[10dvmin] bg-[linear-gradient(#1a1b21,#0d0e12)]" />
 
       {/* zonas dos analógicos (por baixo de tudo) */}
-      <div className="absolute bottom-0 left-0 top-[16vmin] w-[42%]" {...stickHandlers("l")} />
-      <div className="absolute bottom-0 right-0 top-[16vmin] w-[42%]" {...stickHandlers("r")} />
+      <div className="absolute bottom-0 left-0 top-[16dvmin] w-[42%]" {...stickHandlers("l")} />
+      <div className="absolute bottom-0 right-0 top-[16dvmin] w-[42%]" {...stickHandlers("r")} />
       <StickView s={sticks.l} rest={{ left: "27%", top: "76%" }} />
       <StickView s={sticks.r} rest={{ left: "73%", top: "76%" }} />
 
       {/* gatilhos */}
-      <div className="absolute left-[3vmin] top-[3vmin] flex gap-[2vmin]">
+      <div className="absolute left-[3dvmin] top-[3dvmin] flex gap-[2dvmin]">
         <Shoulder k="l2">L2</Shoulder>
         <Shoulder k="l1">L1</Shoulder>
       </div>
-      <div className="absolute right-[3vmin] top-[3vmin] flex gap-[2vmin]">
+      <div className="absolute right-[3dvmin] top-[3dvmin] flex gap-[2dvmin]">
         <Shoulder k="r1">R1</Shoulder>
         <Shoulder k="r2" wide>
-          R2{inGame && <span className="ml-1 text-[2.6vmin] font-semibold opacity-60">correr</span>}
+          R2{inGame && <span className="ml-1 text-[2.6dvmin] font-semibold opacity-60">correr</span>}
         </Shoulder>
       </div>
 
       {/* centro: estado e botões do meio */}
-      <div className="absolute left-1/2 top-[15vmin] flex h-[22vmin] w-[48vmin] -translate-x-1/2 flex-col items-center justify-center rounded-[3vmin] bg-[linear-gradient(#26272e,#121317)] shadow-[inset_0_0.4vmin_0_rgba(255,255,255,.08),0_0.6vmin_0_#9aa0ab]">
-        <span className="absolute -left-[1.2vmin] top-[2vmin] bottom-[2vmin] w-[0.9vmin] rounded-full" style={{ background: color, boxShadow: `0 0 14px ${color}` }} />
-        <span className="absolute -right-[1.2vmin] top-[2vmin] bottom-[2vmin] w-[0.9vmin] rounded-full" style={{ background: color, boxShadow: `0 0 14px ${color}` }} />
-        <div className="flex items-center gap-[2vmin]">
-          <span className="grid size-[9vmin] place-items-center rounded-full text-[4.6vmin] font-black text-black" style={{ background: color }}>
+      <div className="absolute left-1/2 top-[15dvmin] flex h-[22dvmin] w-[48dvmin] -translate-x-1/2 flex-col items-center justify-center rounded-[3dvmin] bg-[linear-gradient(#26272e,#121317)] shadow-[inset_0_0.4dvmin_0_rgba(255,255,255,.08),0_0.6dvmin_0_#9aa0ab]">
+        <span className="absolute -left-[1.2dvmin] top-[2dvmin] bottom-[2dvmin] w-[0.9dvmin] rounded-full" style={{ background: color, boxShadow: `0 0 14px ${color}` }} />
+        <span className="absolute -right-[1.2dvmin] top-[2dvmin] bottom-[2dvmin] w-[0.9dvmin] rounded-full" style={{ background: color, boxShadow: `0 0 14px ${color}` }} />
+        <div className="flex items-center gap-[2dvmin]">
+          <span className="grid size-[9dvmin] place-items-center rounded-full text-[4.6dvmin] font-black text-black" style={{ background: color }}>
             {me ? me.slot + 1 : "…"}
           </span>
           <div className="max-w-[28vw] leading-tight">
-            <p className="truncate text-[4vmin] font-bold">{me?.name ?? name}</p>
-            <p className="truncate text-[2.8vmin] text-white/55">
+            <p className="truncate text-[4dvmin] font-bold">{me?.name ?? name}</p>
+            <p className="truncate text-[2.8dvmin] text-white/55">
               {state === "open" ? (inGame ? "A jogar" : mode === "end" ? "Fim do jogo" : "No menu") : state === "connecting" ? "A ligar à TV…" : state === "error" ? "Consola não encontrada" : "Ligação perdida"}
               {link.current?.via === "relay" && " · lenta"}
               {ms !== null && state === "open" && <span className={ms < 60 ? "text-emerald-300" : ms < 150 ? "text-amber-300" : "text-red-300"}> · {ms} ms</span>}
             </p>
           </div>
         </div>
-        {tilt && <p className="mt-[1vmin] text-[2.4vmin] font-semibold text-white/45">Inclinar para virar: ligado</p>}
+        {tilt && <p className="mt-[1dvmin] text-[2.4dvmin] font-semibold text-white/45">Inclinar para virar: ligado</p>}
       </div>
-      <div className="absolute left-[calc(50%-42vmin)] top-[22vmin]">
+      <div className="absolute left-[calc(50%-42dvmin)] top-[22dvmin]">
         <Small k="select">CREATE</Small>
       </div>
-      <div className="absolute right-[calc(50%-35vmin)] top-[22vmin]">
+      <div className="absolute right-[calc(50%-35dvmin)] top-[22dvmin]">
         <Small k="start">☰</Small>
       </div>
       <div className="absolute left-1/2 top-[54%] -translate-x-1/2 -translate-y-1/2">
         <Small k="home" round>
-          <img src="/logo.svg" alt="Início" className="size-[7vmin]" />
+          <img src="/logo.svg" alt="Início" className="size-[7dvmin]" />
         </Small>
       </div>
-      <div className="absolute bottom-[3vmin] left-1/2 flex -translate-x-1/2 gap-[3vmin]">
-        <button onClick={() => setSheet(true)} className="grid size-[10vmin] place-items-center rounded-full bg-white/10" aria-label="Definições do comando">
-          <Settings className="size-[5vmin]" />
+      <div className="absolute bottom-[3dvmin] left-1/2 flex -translate-x-1/2 gap-[3dvmin]">
+        <button onClick={() => setSheet(true)} className="grid size-[10dvmin] place-items-center rounded-full bg-white/10" aria-label="Definições do comando">
+          <Settings className="size-[5dvmin]" />
         </button>
-        <button onClick={goFull} className="grid size-[10vmin] place-items-center rounded-full bg-white/10" aria-label="Ecrã inteiro">
-          <Maximize className="size-[5vmin]" />
+        <button onClick={goFull} className="grid size-[10dvmin] place-items-center rounded-full bg-white/10" aria-label="Ecrã inteiro">
+          <Maximize className="size-[5dvmin]" />
         </button>
       </div>
 
       {/* cruz */}
-      <div className="absolute left-[18%] top-[45%]">
-        <Dir k="up" rot={0} style={{ left: 0, top: "-12vmin" }} />
-        <Dir k="down" rot={180} style={{ left: 0, top: "12vmin" }} />
-        <Dir k="left" rot={-90} style={{ left: "-12vmin", top: 0 }} />
-        <Dir k="right" rot={90} style={{ left: "12vmin", top: 0 }} />
+      <div className="absolute left-[18%] top-[49%]">
+        <Dir k="up" rot={0} style={{ left: 0, top: "-12dvmin" }} />
+        <Dir k="down" rot={180} style={{ left: 0, top: "12dvmin" }} />
+        <Dir k="left" rot={-90} style={{ left: "-12dvmin", top: 0 }} />
+        <Dir k="right" rot={90} style={{ left: "12dvmin", top: 0 }} />
       </div>
 
       {/* botões de ação */}
-      <div className="absolute right-[18%] top-[45%]">
-        <Face k="d" sym="△" c="#3ee6a8" style={{ left: 0, top: "-15vmin" }} />
-        <Face k="c" sym="□" c="#ff9be0" style={{ left: "-15vmin", top: 0 }} />
-        <Face k="b" sym="○" c="#ff5a6a" style={{ left: "15vmin", top: 0 }} label={inGame ? "correr" : "voltar"} />
-        <Face k="a" sym="✕" c="#7ea8ff" style={{ left: 0, top: "15vmin" }} label={inGame ? "chutar" : "escolher"} />
+      <div className="absolute right-[18%] top-[49%]">
+        <Face k="d" sym="△" c="#3ee6a8" style={{ left: 0, top: "-15dvmin" }} />
+        <Face k="c" sym="□" c="#ff9be0" style={{ left: "-15dvmin", top: 0 }} />
+        <Face k="b" sym="○" c="#ff5a6a" style={{ left: "15dvmin", top: 0 }} label={inGame ? "correr" : "voltar"} />
+        <Face k="a" sym="✕" c="#7ea8ff" style={{ left: 0, top: "15dvmin" }} label={inGame ? "chutar" : "escolher"} />
       </div>
 
       {/* escrever na TV (pesquisas) */}
