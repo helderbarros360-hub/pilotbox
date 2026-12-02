@@ -45,6 +45,14 @@ contextBridge.exposeInMainWorld("pilotboxNative", {
     move: () => ipcRenderer.invoke("pb:storage-move"),
     onMoving: (cb) => ipcRenderer.on("pb:storage-moving", (_e, d) => cb(d)),
   },
+  host: {
+    canInstall: () => ipcRenderer.invoke("pb:can-install"),
+    source: () => ipcRenderer.invoke("pb:host-source"),
+    setHosting: (on) => ipcRenderer.invoke("pb:hosting", on),
+    status: () => ipcRenderer.invoke("pb:host-status"),
+    setupPad: () => ipcRenderer.invoke("pb:vigem-setup"),
+    inject: (line) => ipcRenderer.send("pb:inject", line),
+  },
   quit: () => ipcRenderer.send("pb:quit"),
   onAppClosed: (cb) => ipcRenderer.on("pb:app-closed", () => cb()),
 })

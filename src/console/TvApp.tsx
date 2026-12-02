@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import QRCode from "qrcode"
 import { useNavigate } from "react-router-dom"
-import { Bell, Bluetooth, Camera, Lock, Mic, MicOff, Trophy as TrophyIcon, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
+import { Monitor, Bell, Bluetooth, Camera, Lock, Mic, MicOff, Trophy as TrophyIcon, Cable, Check, Cloud, Download, Gamepad2, Globe, UserPlus, HardDrive, Keyboard, LayoutGrid, Library, Power, Settings2, ShoppingBag, Smartphone, Users, Wifi, WifiOff } from "lucide-react"
 import { BUTTONS, EMPTY_PAD, PhoneLink, TvHost, clearKeys, fixPad, isLocal, type OnlinePlayer, type ToPhone, padActive, readGamepads, readKeyboard, type Btn, type LocalPad, type Pad, type Remote } from "./net"
 import { GAMES, type BoxGame } from "./games/types"
 import { TEAM_COLORS, TEAM_NAMES } from "./teams"
@@ -18,7 +18,8 @@ import { joinParty, leaveParty, setMuted, voice } from "@/lib/voice"
 import { BUILD, report, setAppVersion, watchErrors } from "@/lib/report"
 import { TIER_COLOR, TROPHIES, mergeTrophies, track, trophiesOf, trophyData } from "./trophies"
 import { canInstall, install, installed, isAndroid, isIOS, isWindows } from "@/lib/install"
-import { FULL_APPS, epicBridge, markAppOpen, openInBox, storageBridge, type Capture, type StorageInfo, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
+import { PcHost, hostCfg, saveHostCfg } from "@/lib/remotepc"
+import { FULL_APPS, hostBridge, epicBridge, markAppOpen, openInBox, storageBridge, type Capture, type StorageInfo, type EpicGame, fullAppOpen, onAppUpdate, onExternalLauncher, getLaunchers, getPcGames, installLauncher, onLauncherDownload, isNativeApp, launchPcGame, nativePlatform, onFullAppClosed, openBluetoothSettings, openCloudGame, openFullApp, quitApp, type PcGame } from "@/lib/native"
 
 // ============================================================================ tipos
 type Kind = "phone" | "pad" | "keys" | "online"
@@ -192,6 +193,10 @@ const SECTIONS: { name: string; icon: ReactNode; rows: Row[] }[] = [
     name: "Sistema",
     icon: <Settings2 />,
     rows: [
+      { id: "pcPlay", label: "Jogar no meu PC de casa", kind: "action", hint: "Abre os jogos instalados no teu PC de casa, aqui (código + PIN)" },
+      { id: "pcHost", label: "O meu PC: jogar este PC noutro sítio", kind: "action" },
+      { id: "pcPad", label: "O meu PC: instalar o comando virtual", kind: "action", hint: "Uma vez, neste PC de casa: para os jogos receberem o comando de longe" },
+      { id: "pcNewPin", label: "O meu PC: mudar o PIN", kind: "action", hint: "Quem tinha o PIN antigo deixa de conseguir entrar" },
       { id: "consoleMode", label: "Modo Consola", kind: "bool" },
       { id: "autostart", label: "Abrir a Pilotbox quando o PC liga", kind: "bool" },
       { id: "install", label: "Instalar a Pilotbox neste aparelho", kind: "action", hint: "Fica com ícone e abre em ecrã inteiro, como uma consola" },
@@ -213,6 +218,7 @@ const QUICK = [
   { id: "captures", label: "Capturas", icon: <Camera /> },
   { id: "trophies", label: "Troféus", icon: <TrophyIcon /> },
   { id: "voice", label: "Voz", icon: <Mic /> },
+  { id: "mypc", label: "O meu PC", icon: <Monitor /> },
   { id: "users", label: "Utilizador", icon: <UserPlus /> },
   { id: "settings", label: "Definições", icon: <Settings2 /> },
   { id: "off", label: "Desligar", icon: <Power /> },
@@ -2032,6 +2038,7 @@ export default function TvApp() {
     if (st.p !== undefined) return toast(`${it.title} está a descarregar…`)
     if (pc.src === "steam") {
       if (!(await getLaunchers()).steam) {
+        if ((await hostBridge()?.canInstall()) === false) return noAdmin(it.title)
         toast("Para jogos do Steam, a Pilotbox precisa do Steam neste PC (fica escondido). Vou instalá-lo.", "#4dabff")
         const steamItem = byId("steam")
         if (steamItem) installLauncherOnPc(steamItem)
@@ -2519,6 +2526,87 @@ export default function TvApp() {
     toast(`A abrir a loja ${it.title}… para voltar, carrega no botão do meio`, "#19e3b1")
     openFullApp(it.id)
   }
+  // ---- "O meu PC": este PC transmite os jogos para outra Pilotbox (browser da escola, etc.)
+  const pcHost = useRef<PcHost | null>(null)
+  const hostInfo = useRef({ on: false, n: 0, err: "" })
+  async function startHost() {
+    if (pcHost.current) return
+    const h = new PcHost()
+    pcHost.current = h
+    h.onChange = (n) => {
+      if (n > hostInfo.current.n) toast("Alguém entrou no teu PC (O meu PC)", "#4dabff", <Monitor className="size-[2.2vh]" />)
+      hostInfo.current.n = n
+      bump()
+    }
+    try {
+      await h.start()
+      hostInfo.current = { on: true, n: 0, err: "" }
+      saveHostCfg({ ...h.cfg, on: true })
+    } catch (e) {
+      pcHost.current = null
+      hostInfo.current = { on: false, n: 0, err: String(e) }
+    }
+    bump()
+  }
+  function stopHost() {
+    pcHost.current?.stop()
+    pcHost.current = null
+    hostInfo.current = { on: false, n: 0, err: "" }
+    saveHostCfg({ ...hostCfg(), on: false })
+    bump()
+  }
+  useEffect(() => {
+    if (hostBridge() && hostCfg().on) void startHost()
+    return () => pcHost.current?.stop()
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  async function toggleHost() {
+    if (!hostBridge()) return toast("Isto liga-se no PC de casa, na app da Pilotbox para Windows. Para jogar a partir daqui usa \"Jogar no meu PC de casa\".", "#ffb84d")
+    if (pcHost.current) return stopHost()
+    await startHost()
+    if (pcHost.current) {
+      const c = hostCfg()
+      toast(`O meu PC ligado · código ${c.code} · PIN ${c.pin}`, "#19e3b1", <Monitor className="size-[2.2vh]" />)
+      if (!settings.get().autostart) {
+        setSetting("autostart", true)
+        window.pilotboxNative?.setAutostart?.(true)
+      }
+    } else toast("Não consegui ligar o O meu PC: " + hostInfo.current.err, "#ff5d5d")
+  }
+  function pcHostHint() {
+    if (!hostBridge()) return "Só no PC de casa, na app da Pilotbox para Windows"
+    const c = hostCfg()
+    if (!hostInfo.current.on) return "Desligado · liga para jogares os jogos deste PC a partir de outro sítio"
+    return `Ligado · código ${c.code} · PIN ${c.pin}${hostInfo.current.n ? ` · ${hostInfo.current.n} a jogar agora` : ""} · noutro sítio abre pilotbox.pages.dev/pc`
+  }
+  function newHostPin() {
+    if (!hostBridge()) return toast("Isto é no PC de casa (app de Windows)", "#ffb84d")
+    const pin = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => String(b % 10)).join("")
+    const c = { ...hostCfg(), pin }
+    saveHostCfg(c)
+    if (pcHost.current) pcHost.current.cfg = c
+    toast(`Novo PIN: ${pin}`, "#19e3b1")
+    bump()
+  }
+  async function setupHostPad() {
+    const b = hostBridge()
+    if (!b) return toast("Isto é no PC de casa (app de Windows)", "#ffb84d")
+    toast("A preparar o comando virtual…", "#4dabff")
+    const r = await b.setupPad()
+    if (r === "installer") toast("Abri o instalador do comando virtual (ViGEmBus): segue os passos no ecrã. No fim, volta aqui e carrega outra vez.", "#4dabff")
+    else if (r === "ok") {
+      if (pcHost.current) {
+        stopHost()
+        await startHost()
+      }
+      toast("Comando virtual pronto: o comando de longe já chega aos jogos", "#19e3b1", <Check className="size-[2.2vh]" />)
+    } else toast("Não consegui instalar o comando virtual", "#ff5d5d")
+  }
+
+  /** PC sem administrador (ex.: escola): não dá para instalar o Steam/Epic, mostra o que dá para fazer */
+  function noAdmin(title: string) {
+    sfx.no()
+    toast(`Este PC não deixa instalar programas (PC da escola?), por isso ${title} não dá para jogar aqui. Usa "O meu PC" para jogar o que tens no PC de casa, ou os jogos na nuvem e da Pilotbox.`, "#ffb84d", <Lock className="size-[2.2vh]" />)
+  }
   // opção do menu: instalar o programa no PC (só é preciso para descarregar os jogos para este computador)
   async function installLauncherOnPc(it: Item) {
     if (nativePlatform() !== "desktop") return toast("Isto só existe na Pilotbox para computador (Windows)", "#ffb84d")
@@ -2534,6 +2622,7 @@ export default function TvApp() {
     bump()
     const r = await installLauncher(it.id)
     if (r !== "ok") delete launchDl.current[it.id]
+    if (r === "noadmin") noAdmin(it.title)
     if (r === "page") toast(`Abri a página oficial de ${it.title} para descarregares`, "#ffb84d")
     if (r === "error") toast(`Não consegui abrir o instalador de ${it.title}`, "#ff5d5d")
     bump()
@@ -3175,6 +3264,18 @@ export default function TvApp() {
       case "bluetooth":
         openBluetooth()
         break
+      case "pcPlay":
+        nav("/pc")
+        break
+      case "pcHost":
+        toggleHost()
+        break
+      case "pcNewPin":
+        newHostPin()
+        break
+      case "pcPad":
+        setupHostPad()
+        break
       case "clearCache":
         clearCache()
         break
@@ -3380,6 +3481,7 @@ export default function TvApp() {
     if (id === "captures") openCaptures()
     if (id === "trophies") openTrophies()
     if (id === "voice") openVoice()
+    if (id === "mypc") nav("/pc")
     if (id === "settings") openSettings()
     if (id === "off") (isNativeApp() ? quitApp() : nav("/"))
     bump()
@@ -4826,10 +4928,12 @@ export default function TvApp() {
                 >
                   <span>
                     <span className="block font-semibold">{r.label}</span>
-                    {(r.id === "version" || r.id === "consoleMode" || r.id === "autostart" || ("hint" in r && r.hint)) && (
+                    {(r.id === "version" || r.id === "pcHost" || r.id === "consoleMode" || r.id === "autostart" || ("hint" in r && r.hint)) && (
                       <span className={`block text-[1.6vh] ${on ? "text-black/60" : "text-white/50"}`}>
                         {r.id === "version"
                           ? `App ${appVer || "(site)"} · ecrã ${BUILD}`
+                          : r.id === "pcHost"
+                            ? pcHostHint()
                           : r.id === "consoleMode"
                             ? "Só se vê a Pilotbox; os jogos abrem por cima e o botão do meio volta à box (só na app de PC)"
                             : r.id === "autostart"

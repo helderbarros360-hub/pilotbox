@@ -24,6 +24,7 @@ app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required")
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion")
 if (!app.requestSingleInstanceLock()) app.quit()
 
+const remote = require("./remote.cjs")
 let box = null
 let appWin = null
 
@@ -471,6 +472,8 @@ ipcMain.handle("pb:install-launcher", async (_e, name) => {
     shell.openExternal(l.page)
     return "page"
   }
+  // PC sem permissões de administrador (ex.: PC da escola): não abre o pedido de palavra-passe do Windows
+  if (!(await remote.isAdminCapable())) return "noadmin"
   installing = name
   const send = (p) => box?.webContents.send("pb:dl", { name, p })
   try {
@@ -552,10 +555,11 @@ app.whenReady().then(() => {
   session.fromPartition("persist:apps").setPermissionRequestHandler((_wc, perm, cb) => cb(allow.includes(perm)))
   // a box pode usar o microfone (conversa de voz com amigos)
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => {
-    if (perm === "media") return cb(wc === box?.webContents && (details.mediaTypes ?? []).every((t) => t === "audio"))
+    if (perm === "media") return cb(wc === box?.webContents && (details.mediaTypes ?? []).every((t) => t === "audio" || remote.isHosting()))
     cb(allow.includes(perm))
   })
   session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === "media" ? wc === box?.webContents : allow.includes(perm))
+  remote.setup(() => box)
   createBox()
 })
 app.on("window-all-closed", () => app.quit())

@@ -4,6 +4,7 @@ import Home from "./Home"
 
 const TvApp = lazy(() => import("./console/TvApp"))
 const Controller = lazy(() => import("./console/Controller"))
+const RemotePc = lazy(() => import("./console/RemotePc"))
 
 export default function App() {
   return (
@@ -12,6 +13,7 @@ export default function App() {
         <Routes>
           <Route index element={<Home />} />
           <Route path="tv" element={<TvApp />} />
+          <Route path="pc" element={<RemotePc />} />
           <Route path="c" element={<Controller />} />
           <Route path="c/:code" element={<Controller />} />
           <Route path="*" element={<Home />} />

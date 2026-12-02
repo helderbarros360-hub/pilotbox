@@ -23,7 +23,8 @@ type DesktopBridge = {
   captureFolder?: () => Promise<void>
   onCaptured?: (cb: (c: Capture) => void) => void
   launchers?: () => Promise<Record<string, boolean>>
-  installLauncher?: (name: string) => Promise<"ok" | "page" | "busy" | "error">
+  installLauncher?: (name: string) => Promise<"ok" | "page" | "busy" | "error" | "noadmin">
+  host?: HostBridge
   onDownload?: (cb: (d: { name: string; p: number }) => void) => void
   onUpdate?: (cb: (version: string) => void) => void
   installUpdate?: () => void
@@ -33,6 +34,15 @@ type DesktopBridge = {
   quit(): void
   onAppClosed(cb: () => void): void
 }
+export type HostBridge = {
+  canInstall(): Promise<boolean>
+  source(): Promise<string>
+  setHosting(on: boolean): Promise<boolean>
+  status(): Promise<{ pad: boolean; bus: boolean; lib: boolean; injector: boolean }>
+  setupPad(): Promise<"ok" | "installer" | "error" | "only-windows">
+  inject(line: string): void
+}
+export const hostBridge = () => window.pilotboxNative?.host
 export type Capture = { name: string; at?: number; game?: string | null; thumb: string }
 export type EpicGame = { app: string; title: string; image?: string; installed: boolean; size: number }
 type EpicBridge = {

@@ -23,6 +23,7 @@
     "files": [
       "main.cjs",
       "epic.cjs",
+      "remote.cjs",
       "preload.cjs",
       "app-preload.cjs",
       "offline.html",
